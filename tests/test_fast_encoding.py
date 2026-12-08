@@ -31,7 +31,7 @@ class FastEncoding(unittest.TestCase):
   with tempfile.TemporaryDirectory() as d:
    root=Path(d);source=root/'source.mkv';source.write_bytes(b'original');separations=[];encoders=[]
    class Separator:
-    def __init__(self,work):self.work=work
+    def __init__(self,work,**kw):self.work=work
     def separate(self,path,custom_output_names):
      separations.append(path);p=self.work/'voice.wav';p.write_bytes(b'audio');return [str(p)]
    def ffmpeg(args):
@@ -39,7 +39,7 @@ class FastEncoding(unittest.TestCase):
      encoders.append(args)
      if 'h264_nvenc' in args:raise RuntimeError('GPU failed')
     Path(args[-1]).write_bytes(b'encoded')
-   with patch.object(m,'ROOT',root),patch.object(m,'duration_of',return_value=100),patch.object(m,'new_separator',side_effect=lambda work:Separator(work)),patch.object(m,'video_encoder',return_value=['-c:v','h264_nvenc']),patch.object(m,'ffmpeg',side_effect=ffmpeg),patch.object(m.shutil,'disk_usage',return_value=types.SimpleNamespace(free=10*1024**3)):
+   with patch.object(m,'ROOT',root),patch.object(m,'duration_of',return_value=100),patch.object(m,'new_separator',side_effect=lambda work,**kw:Separator(work)),patch.object(m,'video_encoder',return_value=['-c:v','h264_nvenc']),patch.object(m,'ffmpeg',side_effect=ffmpeg),patch.object(m.shutil,'disk_usage',return_value=types.SimpleNamespace(free=10*1024**3)):
     out=m.run_separation(source,start=2,duration=10,mode='video')
    self.assertTrue(out.is_file());self.assertEqual(len(separations),1);self.assertEqual(len(encoders),2);self.assertIn('libx264',encoders[1])
  def test_nvenc_probe_uses_supported_frame_dimensions(self):

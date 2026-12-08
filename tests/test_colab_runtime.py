@@ -29,7 +29,7 @@ class Tests(unittest.TestCase):
      if name.endswith('00001') and fail[0]:fail[0]=False;raise RuntimeError('interrupted')
      out=self.work/(name+'.wav');out.write_bytes(b'processed-audio');return[out.name]
    def fake_ffmpeg(args):Path(args[-1]).write_bytes(b'encoded-media')
-   with patch.object(m,'ROOT',root),patch.object(m,'duration_of',return_value=1320),patch.object(m,'new_separator',side_effect=lambda p:Separator(p)),patch.object(m,'ffmpeg',side_effect=fake_ffmpeg),patch.object(m.shutil,'disk_usage',return_value=types.SimpleNamespace(free=10*1024**3)):
+   with patch.object(m,'ROOT',root),patch.object(m,'duration_of',return_value=1320),patch.object(m,'new_separator',side_effect=lambda p,**kw:Separator(p)),patch.object(m,'ffmpeg',side_effect=fake_ffmpeg),patch.object(m.shutil,'disk_usage',return_value=types.SimpleNamespace(free=10*1024**3)):
     with self.assertRaises(RuntimeError):m.run_separation(source)
     output=m.run_separation(source)
     self.assertTrue(output.is_file())

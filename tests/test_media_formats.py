@@ -41,7 +41,7 @@ class MediaFormats(unittest.TestCase):
    subprocess.run(['ffmpeg','-v','error','-y','-f','lavfi','-i','color=c=blue:s=160x90:r=10','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','0.4','-c:v','libvpx-vp9','-threads','1','-c:a','libopus',str(source)],check=True)
    calls=[]
    class Separator:
-    def __init__(self,work):self.work=work
+    def __init__(self,work,**kw):self.work=work
     def separate(self,path,custom_output_names):
      calls.append(path);out=self.work/'vocals.wav';shutil.copyfile(path,out);return[out.name]
    with patch.object(m,'ROOT',root),patch.object(m,'new_separator',side_effect=Separator),patch.object(m,'video_encoder',return_value=['-c:v','libx264','-preset','veryfast','-crf','23','-pix_fmt','yuv420p']):

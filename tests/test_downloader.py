@@ -38,11 +38,10 @@ class DownloadRetries(unittest.TestCase):
   root=Path(tempfile.mkdtemp());notes=[]
   try:out=m.download_clip({'url':url},root,lambda s,t:notes.append(t));return out,calls,notes,root
   finally:sys.modules.pop('yt_dlp',None);sys.modules.pop('madar_colab_runtime',None)
- def test_bot_check_retries_with_another_client_and_keeps_title(self):
-  out,calls,notes,root=self.run_with(lambda n:RuntimeError("Sign in to confirm you're not a bot") if n==1 else None)
-  self.assertTrue(out.is_file());self.assertEqual(len(calls),2)
-  self.assertIn('player_client',str(calls[1].get('extractor_args')))
-  import json;self.assertEqual(json.loads((root/'meta.json').read_text())['title'],'مقطع  تجربة 1')
+ def test_youtube_bot_check_stops_at_once(self):
+  # YouTube refuses server addresses whatever the client; retrying only made the refusal slower.
+  with self.assertRaises(ValueError) as e:self.run_with(lambda n:RuntimeError("Sign in to confirm you're not a bot"))
+  self.assertIn('PLATFORM_VERIFICATION',str(e.exception))
  def test_login_required_does_not_retry(self):
   with self.assertRaises(ValueError) as e:self.run_with(lambda n:RuntimeError('Private video; login required'))
   self.assertIn('LOGIN_REQUIRED',str(e.exception))
