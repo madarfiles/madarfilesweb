@@ -57,13 +57,11 @@ jobs:
           openssl enc -aes-256-cbc -pbkdf2 -pass file:/tmp/k -in /tmp/res.tar -out res.enc
           openssl pkeyutl -encrypt -pubin -inkey req.pub -pkeyopt rsa_padding_mode:oaep -in /tmp/k -out res.key.enc
           rm -rf /tmp/k /tmp/res /tmp/res.tar /tmp/in.flac
-      - uses: actions/upload-artifact@v4
-        with:
-          name: lab-results
-          path: |
-            res.enc
-            res.key.enc
-          retention-days: 1
+      - name: Hand back the encrypted results
+        run: |
+          B=lab-out-${{ github.run_id }}
+          mkdir /tmp/out && mv res.enc res.key.enc /tmp/out/
+          git checkout -q --orphan $B; git rm -rq --cached . ; cp /tmp/out/* .; git add res.enc res.key.enc; git commit -qm "lab results (encrypted)"; git push -q origin $B
       - name: Remove the key branches
         if: always()
         run: |
