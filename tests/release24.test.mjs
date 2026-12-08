@@ -26,7 +26,9 @@ test('fast lane: tickets per visitor and per day, used once, expire', async () =
  const late = await fastTicket({tool: 'separate'}, store, {ip: '9.9.9.9', now: now + 86400e3, limits});
  assert.equal((await fastRedeem({ticket: late[1].ticket}, store, {now: now + 86400e3 + 5000}))[0], 403, 'expired');
  assert.equal((await fastRedeem({ticket: 'nope'}, store))[0], 400);
- assert.equal(FAST_LIMITS.perVisitor, 20);
+ assert.equal(FAST_LIMITS.perVisitor, 0, 'no per-visitor limit before the public launch');
+ const open = {perVisitor: 0, perDay: 100, ticketMs: 1000};
+ for (let i = 0; i < 30; i++) assert.equal((await fastTicket({tool: 'separate'}, store, {ip: '7.7.7.7', now, limits: open}))[1].ok, true, 'unlimited per visitor');
 });
 
 test('public handler: error reports are logged, fast routes work, ticket needs same origin', async () => {

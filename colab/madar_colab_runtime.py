@@ -10,9 +10,10 @@ MODEL = 'UVR-MDX-NET-Voc_FT.onnx'
 # Voc_FT left the voice clearly audible in its instrumental (+12.4 dB during speech) while the
 # instrumental-trained Inst_HQ_4 left almost none (+2.3 dB), so dubbing uses Inst_HQ_4.
 DUB_MODEL = 'UVR-MDX-NET-Inst_HQ_4.onnx'
-# The visitor's optional precise model (BS-RoFormer, viperx): better on wind instruments, flutes
-# and keyboards the fast model keeps, and slower. It runs on PyTorch, not ONNX Runtime.
-PRECISE_MODEL = 'model_bs_roformer_ep_317_sdr_12.9755.ckpt'
+# The visitor's optional precise model (Mel-Band RoFormer Kim FT2 bleedless, unwa): leaves far less
+# music in the voice, including wind instruments and the ney the fast model keeps. Same model as
+# the site's server. It runs on PyTorch, not ONNX Runtime.
+PRECISE_MODEL = 'mel_band_roformer_kim_ft2_bleedless_unwa.ckpt'
 MODELS = {'fast': MODEL, 'precise': PRECISE_MODEL}
 # Same settings as the site's precise engine (measured: overlap 2 is ~1.5x faster than 4).
 PRECISE_PARAMS = {'segment_size':256, 'override_model_segment_size':False, 'batch_size':1, 'overlap':2, 'pitch_shift':0}

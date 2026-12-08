@@ -18,17 +18,17 @@ import modal
 SITE = 'https://madarfiles.netlify.app'  # server-to-server ticket checks (works under any domain)
 ORIGINS = ['https://madarfiles.com', 'https://www.madarfiles.com', 'https://madarfiles.netlify.app']
 MODEL = 'UVR-MDX-NET-Voc_FT.onnx'  # same model as the Colab tool, so results match
-# The visitor's optional precise model: BS-RoFormer (viperx, SDR 12.97 on vocals). Much better on
-# instruments the fast model keeps (wind, flutes, keyboards), slower, so it has a shorter limit.
-STRONG = 'model_bs_roformer_ep_317_sdr_12.9755.ckpt'
-STRONG_MAX_SECONDS = 15 * 60  # longer clips go to Colab (the site sends them there directly)
-# Measured on an L4 with 5 minutes of audio: overlap 2 → 84 s, overlap 4 → 129 s, 1.7 GB of GPU
-# memory. Overlap 2 with half precision keeps it about twice the fast model's time.
+# The visitor's optional precise model: Mel-Band RoFormer Kim FT2 "bleedless" (unwa), trained to
+# leave as little music as possible in the voice. On a real clip with a ney (49 s, L4) it left far
+# less music than the previous BS-RoFormer (viperx) and the fast model, and took 6.1 s against
+# 11.6 s for viperx and 4.8 s for the fast model.
+STRONG = 'mel_band_roformer_kim_ft2_bleedless_unwa.ckpt'
+STRONG_MAX_SECONDS = 25 * 60  # longer clips go to Colab (the site sends them there directly)
 MDXC_PARAMS = {'segment_size': 256, 'override_model_segment_size': False, 'batch_size': 1, 'overlap': 2, 'pitch_shift': 0}
 STRONG_EXTRA = {'use_autocast': True}
 MODELS = '/models'
 MAX_BYTES = 150 * 1024 * 1024
-MAX_SECONDS = 15 * 60  # longer clips go to Colab (the site sends them there directly)
+MAX_SECONDS = 25 * 60  # longer clips go to Colab (the site sends them there directly)
 IN_EXTS = {'mkv', 'mka', 'mp4', 'm4a', 'mov', 'webm', 'mp3', 'aac', 'wav', 'flac', 'ogg', 'opus', 'm4b', 'aiff', 'aif', 'wma', 'amr', 'ac3', 'eac3', 'mp2', 'alac'}
 OUT = {
     'm4a': (['-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', '-f', 'mp4'], 'audio/mp4'),
@@ -114,8 +114,9 @@ def _separate(separator, out_dir, data, ext, out, max_seconds):
 
 
 # Cards in order of value for this work (L4, then the cheaper T4, then A10G); an idle card is let
-# go after 15 s, since Modal bills the time a card waits for the next job too.
-@app.cls(image=gpu_image, gpu=['L4', 'T4', 'A10G'], timeout=1800, scaledown_window=15, max_containers=2)
+# go after 15 s, since Modal bills the time a card waits for the next job too. Up to four cards
+# at once, so a batch of clips from one visitor runs side by side.
+@app.cls(image=gpu_image, gpu=['L4', 'T4', 'A10G'], timeout=1800, scaledown_window=15, max_containers=4)
 class MusicRemover:
     @modal.enter()
     def load(self):
@@ -135,7 +136,7 @@ class MusicRemover:
         return _separate(self.separator, self.out_dir, data, ext, out, MAX_SECONDS)
 
 
-@app.cls(image=gpu_image, gpu=['L4', 'T4', 'A10G'], timeout=1800, scaledown_window=15, max_containers=2)
+@app.cls(image=gpu_image, gpu=['L4', 'T4', 'A10G'], timeout=1800, scaledown_window=15, max_containers=4)
 class PreciseRemover:
     @modal.enter()
     def load(self):

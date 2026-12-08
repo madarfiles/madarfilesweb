@@ -248,3 +248,10 @@ footer #limitsBtn{white-space:nowrap;flex:none}
 .dub-undo{display:block;width:auto;margin:10px auto 0;padding:8px 18px;font-size:13px}
 .dub-text .dub-say span{cursor:pointer}
 .dub-main #dubPrevTake{grid-column:1/-1}
+.batch-list{list-style:none;margin:.6rem 0;padding:0;display:grid;gap:.4rem}
+.batch-list li{display:flex;justify-content:space-between;gap:.6rem;align-items:center;padding:.55rem .7rem;border:1px solid var(--line,#ddd);border-radius:10px;font-size:.9rem}
+.batch-list li b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.batch-list li small{flex:none;opacity:.8}
+.batch-list li.busy small{opacity:1}
+.batch-list li.ok small{color:#1a7f37;font-weight:600}
+.batch-list li.bad small{color:#c62828}

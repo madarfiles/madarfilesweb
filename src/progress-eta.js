@@ -13,7 +13,7 @@ const VERB = {
   videogen: 'جاري توليد المقطع…'
 };
 // Seconds of processing per second of media, before this device has measured its own.
-const PER_MEDIA_SECOND = { separate: 0.22, 'separate-fast': 0.15, 'separate-device': 0.25, 'separate-precise': 0.32, dub: 0.9, asr: 0.25, translate: 0.35, burn: 0.45, convert: 0.3, resize: 0.35, download: 0.05 };
+const PER_MEDIA_SECOND = { separate: 0.22, 'separate-fast': 0.15, 'separate-device': 0.25, 'separate-precise': 0.2, dub: 0.9, asr: 0.25, translate: 0.35, burn: 0.45, convert: 0.3, resize: 0.35, download: 0.05 };
 const FIXED = { cutout: 25, ocr: 30, word: 40, imagegen: 60, videogen: 240, translate: 30 };
 
 export function phaseLabel(tool, step) {

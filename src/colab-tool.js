@@ -14,6 +14,7 @@ import {mountNextSteps} from './next-steps.js';
 import {report} from './error-report.js';
 import {downloadParts,driveUpload,driveFetchPart,driveDelete,driveCacheList,driveCacheClear,DRIVE_CACHE_CAP,sizeLabel} from './colab-transfer.js';
 import {isVideoName,extractAudio,muxAudio,decodePCM,encodePCM} from './local-ffmpeg.js';
+import {zipBlobs} from './zip-store.js';
 import {deviceSupport,markedSlow,markSlow,modelSaved,prepareSeparator,separateOnDevice,releaseSeparator,markRunning,clearRunning,takeCrash,DEVICE_MAX_SECONDS} from './device-separate.js';
 import {clipRange,downloadURL,memoryProfile} from './colab-core.js';
 // Length of an audio/video file from its own metadata (0 when the browser cannot tell).
@@ -88,7 +89,7 @@ export function mountColabTool(content,{onResult,downloadMode=false,taskSpec=nul
  content.innerHTML=`<div class="colab-intro"><span class="colab-badge">Google Colab</span><h3>فصل الموسيقى بحساب Google</h3><p>اختر المقطع، نشيل الموسيقى ويبقى الكلام واضح.</p></div>
  <fieldset class="model-pick" id="colabModelPick"><legend>نموذج الفصل</legend><label class="model-card"><input type="radio" name="colabModel" value="fast" checked><b>السريع · MDX</b></label><label class="model-card"><input type="radio" name="colabModel" value="precise"><b>الدقيق · RoFormer</b></label></fieldset><p class="micro model-note" id="colabModelNote"></p>
  <button class="button full fast-start" id="colabFast" type="button" hidden>⚡ ابدأ الحين بالمعالج السريع<small>بدون ربط Google</small></button><div class="actions"><button class="button full" id="colabConnect" disabled>تحميل اتصال Google…</button><button class="button secondary" id="colabDisconnect">قطع الاتصال</button></div><p id="colabAccount" class="notice" aria-live="polite">اتصل بحساب Google لاستخدام أدوات Colab.</p>
- <label class="field">الصوت أو الفيديو<input id="colabFile" type="file" accept="audio/*,video/*"></label><p id="colabFilename" class="micro"></p>
+ <label class="field"><span id="colabFileLabel">الصوت أو الفيديو</span><input id="colabFile" type="file" accept="audio/*,video/*"></label><p id="colabFilename" class="micro"></p>
  <div class="fields-row"><label class="field">GPU<select id="colabGPU"><option value="T4">T4 — الخيار الأول</option><option value="L4">L4</option><option value="A100">A100</option></select></label><label class="field">الناتج<select id="colabMode"><option value="audio">صوت فقط</option><option value="video">فيديو بدون موسيقى</option></select><select id="colabOutputFormat" aria-label="صيغة حفظ النتيجة"></select></label></div>
  <label class="field">نطاق الفصل<select id="colabRange"><option value="full">كامل المقطع</option><option value="part">جزء محدد</option></select></label><div class="fields-row" id="colabTimeFields" hidden><label class="field">البداية (دقيقة:ثانية)<input id="colabStart" type="text" inputmode="numeric" value="0:00" dir="ltr" maxlength="8"></label><label class="field">مدة الجزء (دقيقة:ثانية)<input id="colabDuration" type="text" inputmode="numeric" value="3:00" dir="ltr" maxlength="8"></label></div><p class="micro" id="colabTimeHint" hidden>مثال: 1:30 يعني دقيقة ونص.</p>
  <div class="micro colab-consent"><input id="colabConsent" type="checkbox" checked hidden><span>المعالجة تصير في Colab بحسابك.</span></div>
@@ -103,14 +104,14 @@ export function mountColabTool(content,{onResult,downloadMode=false,taskSpec=nul
  copyLog.onclick=async()=>{const text=['مدار — '+(q('h3')?.textContent||toolKey)+' · '+new Date().toISOString(),navigator.userAgent,...[...allocationLog.children].map(li=>li.textContent)].join('\n');try{await navigator.clipboard.writeText(text);copyLog.textContent='تم النسخ ✓';setTimeout(()=>copyLog.textContent='نسخ التفاصيل',2500);}catch{const area=document.createElement('textarea');area.value=text;area.readOnly=true;area.className='transcript-output';copyLog.replaceWith(area);area.select();}};
  support.append(supportTitle,allocationLog,copyLog);q('#colabResult').after(support);let previousAllocation='',runStart=0;const secs=ms=>(ms/1000).toFixed(1)+'s';const sizeMB=n=>(n/1048576).toFixed(2)+' MB';const speed=(n,ms)=>ms>0?(n/1048576/(ms/1000)).toFixed(2)+' MB/s':'—';
  // Which separation model the visitor picked (remembered on this device).
- const MODEL_KEY='madar-sep-model',MODAL_MAX_SECONDS=15*60;
+ const MODEL_KEY='madar-sep-model',MODAL_MAX_SECONDS=25*60,BATCH_MAX=10,BATCH_BYTES=2048*1048576;
  const modelPick=q('#colabModelPick');
  const chosenModel=()=>toolKey==='separate'&&!downloadMode&&!taskSpec&&q('input[name="colabModel"]:checked')?.value==='precise'?'precise':'fast';
- const MODEL_NOTES={fast:'السريع: ممتاز في أغلب المقاطع وسريع. أضعف شوي مع الآلات اللي تمد النغمة، مثل النفخ والناي والكمان والكيبورد.',precise:'الدقيق: دقيق في كل الأنواع ويشيل حتى الآلات الصعبة، بس ياخذ تقريبًا ضعف الوقت.'};
+ const MODEL_NOTES={fast:'السريع: ممتاز في أغلب المقاطع وسريع. أضعف شوي مع الآلات اللي تمد النغمة، مثل النفخ والناي والكمان والكيبورد.',precise:'الدقيق: أنظف بكثير ويشيل حتى الآلات الصعبة مثل الناي والنفخ، وأبطأ من السريع بشوي بس.'};
  const syncModel=()=>{for(const c of content.querySelectorAll('.model-card'))c.classList.toggle('chosen',!!c.querySelector('input')?.checked);const n=q('#colabModelNote');if(n)n.textContent=MODEL_NOTES[chosenModel()];};
  const setModel=(value,save)=>{const r=q('input[name="colabModel"][value="'+(value==='precise'?'precise':'fast')+'"]');if(r)r.checked=true;if(save)try{localStorage.setItem(MODEL_KEY,value==='precise'?'precise':'fast');}catch{}syncModel();};
  if(toolKey!=='separate'||downloadMode||taskSpec){modelPick.remove();q('#colabModelNote').remove();}
- else{try{setModel(localStorage.getItem(MODEL_KEY)||'fast',false);}catch{}syncModel();
+ else{q('#colabFile').multiple=true;q('#colabFileLabel').textContent='الصوت أو الفيديو · تقدر تختار حتى '+BATCH_MAX+' مقاطع مع بعض';try{setModel(localStorage.getItem(MODEL_KEY)||'fast',false);}catch{}syncModel();
   for(const r of content.querySelectorAll('input[name="colabModel"]'))r.addEventListener('change',()=>setModel(r.value,true));
   }
  const logAllocation=t=>{if(t===previousAllocation)return;support.hidden=false;previousAllocation=t;const row=document.createElement('li');row.dir='auto';const now=new Date();row.textContent=now.toTimeString().slice(0,8)+'.'+String(now.getMilliseconds()).padStart(3,'0').slice(0,1)+(runStart?' · +'+secs(Date.now()-runStart):'')+' · '+t;allocationLog.append(row);while(allocationLog.children.length>120)allocationLog.firstElementChild.remove();};
@@ -189,7 +190,7 @@ export function mountColabTool(content,{onResult,downloadMode=false,taskSpec=nul
  // A copy in the page's memory for files up to 150 MB, so running again with the same file (say,
  // with the other model) keeps working even if the phone takes back access to the original.
  function keepReadable(picked){if(toolKey!=='separate'||!picked||picked.size>150*1048576||selectedFiles.length>1)return;picked.arrayBuffer().then(buf=>{if(file!==picked||disposed)return;const copy=new File([buf],picked.name,{type:picked.type,lastModified:picked.lastModified});file=copy;selectedFiles[0]=copy;}).catch(()=>{});}
- q('#colabFile').onchange=()=>{try{requireAccepted([...q('#colabFile').files],taskSpec?.accept||'audio/*,video/*');}catch(e){q('#colabFile').value='';selectedFiles=[];file=null;q('#colabFilename').textContent='';queueStatus.textContent='';fail(e);return;}selectedFiles=[...q('#colabFile').files];completedFiles.clear();batchBytes=0;file=selectedFiles[0];keepReadable(file);previewCleanup?.();q('#colabResult').replaceChildren();resultKey='';queueStatus.textContent=selectedFiles.length>1?selectedFiles.length+' ملفات محددة':'';q('#colabFilename').textContent=file?file.name+' · '+(file.size/1048576).toFixed(1)+' MB':'';};
+ q('#colabFile').onchange=()=>{try{requireAccepted([...q('#colabFile').files],taskSpec?.accept||'audio/*,video/*');}catch(e){q('#colabFile').value='';selectedFiles=[];file=null;q('#colabFilename').textContent='';queueStatus.textContent='';fail(e);return;}selectedFiles=[...q('#colabFile').files];completedFiles.clear();batchBytes=0;file=selectedFiles[0];keepReadable(file);previewCleanup?.();q('#colabResult').replaceChildren();resultKey='';if(toolKey==='separate'&&!taskSpec&&!downloadMode&&selectedFiles.length>BATCH_MAX){q('#colabFile').value='';selectedFiles=[];file=null;q('#colabFilename').textContent='';queueStatus.textContent='';fail(Error('اختر حتى '+BATCH_MAX+' مقاطع في المرة الوحدة'));return;}queueStatus.textContent=selectedFiles.length>1?(toolKey==='separate'&&!taskSpec?selectedFiles.length+' مقاطع · تنفصل كلها مع بعض، وتنحفظ في ملف واحد':selectedFiles.length+' ملفات محددة'):'';q('#colabFilename').textContent=file?file.name+' · '+(file.size/1048576).toFixed(1)+' MB':'';};
  async function waitRuntime(signal,closing=false){if(!job?.runtime)throw Error('لا توجد جلسة لاسترجاعها');if(job.id&&job.requestId&&job.gpu&&!job.allocated&&!job.operation){logAllocation('استرجاع طلب '+job.gpu+'؛ لم تُطلب بطاقة بديلة');const op=await api('create',{id:job.id,requestId:job.requestId,gpu:job.gpu,highMemory:job.highMemory===true},signal);if(op.failed&&!closing)throw Error('رفض Colab طلب GPU السابق؛ أنهِ الجلسة');if(!op.done)job.operation=op.name;else job.allocated=true;remember(job);}if(job.operation){const began=Date.now();for(let i=0;Date.now()-began<300000;i++){const waited=Math.round((Date.now()-began)/1000);if(!closing&&job.fallbackOK&&waited>=40){const e=Error('GPU_SLOW');e.gpuSlow=true;throw e;}const op=await api('operation',{operation:job.operation},signal);if(op.failed&&!closing){const e=Error('رفضت Google تخصيص '+job.gpu+' · '+(op.failureCode||'RESOURCE_UNAVAILABLE'));e.allocationRejected=true;logAllocation(e.message);throw e;}if(op.done){delete job.operation;job.allocated=true;remember(job);return;}// Google decides when a GPU is free for this account. After a minute say why it can take
    // long (busy time or the account's free daily limit) and what the user can do; poll less often.
    message(job.gpu==='CPU'?'ننتظر Google تجهز جلسة المعالج (CPU) · '+waited+' ثانية':waited<60?'ننتظر Google تعطي حسابك كرت شاشة (GPU) · '+waited+' ثانية':'Google ما أعطت حسابك كرت شاشة إلى الآن · '+waited+' ثانية. يصير هذا وقت الضغط أو إذا وصل حسابك حد الاستخدام المجاني لليوم. تقدر تنتظر، أو تنهي الجلسة وتجرب بعد ساعات أو بحساب Google ثاني.');await pause(waited<30?2000:4000,signal);}throw Error('Google ما أعطت حسابك كرت شاشة خلال 5 دقائق؛ غالبًا وصل حسابك حد الاستخدام المجاني لليوم أو الضغط عالي. أنهِ الجلسة وجرّب بعد ساعات أو بحساب Google ثاني.');}}
@@ -206,20 +207,20 @@ export function mountColabTool(content,{onResult,downloadMode=false,taskSpec=nul
   if(isVideoName(f.name)){if(mode==='audio'&&FAST_OUTS.includes(fmt))return{extract:true,out:fmt,mux:null};if(mode==='video'&&['mp4','mkv','mov'].includes(fmt))return{extract:true,out:'m4a',mux:{video:f,ext:fmt}};return null;}
   return mode==='audio'&&FAST_OUTS.includes(fmt)&&f.size<=FAST_MAX?{extract:false,out:fmt,mux:null}:null;
  }
- async function fastSeparate(payload,out,signal,model='fast'){
+ async function fastSeparate(payload,out,signal,model='fast',{patient=false,quiet=false}={}){
   if(payload.size>FAST_MAX)return null;
   const t=await fetch('/api/fast/ticket',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({tool:'separate'}),signal}).then(r=>r.ok?r.json():null).catch(e=>{if(signal.aborted)throw e;return null;});
   if(!t?.ok||!/^https:\/\/[a-z0-9-]+\.modal\.run$/.test(t.endpoint||'')){const why=t?.reason||'off';if(why==='visitor'||why==='site')fastDenied=why;logAllocation('المسار السريع غير متاح: '+why);return null;}
-  logAllocation('المسار السريع: تذكرة · المتبقي اليوم '+t.left);step('الرفع');message('نرفع الصوت…');
+  logAllocation('المسار السريع: تذكرة');step('الرفع');if(!quiet)message('نرفع الصوت…');
   const ext=payload.name.split('.').pop().toLowerCase(),up0=performance.now();
   const sub=await fetch(t.endpoint+'/submit',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Madar-Ticket':t.ticket,'X-Madar-Ext':ext,'X-Madar-Out':out,...(model==='precise'?{'X-Madar-Model':'precise'}:{})},body:payload,signal});
   if(!sub.ok)throw Error('submit HTTP '+sub.status);const {id}=await sub.json();logAllocation('المسار السريع: رفع '+sizeMB(payload.size)+' · '+secs(performance.now()-up0));
-  step('المعالجة');message('جاري إزالة الموسيقى…');const began=Date.now();
+  step('المعالجة');if(!quiet)message('جاري إزالة الموسيقى…');const began=Date.now();
   const drop=()=>fetch(t.endpoint+'/cancel/'+encodeURIComponent(id),{method:'POST',keepalive:true}).catch(()=>{});
   while(Date.now()-began<25*60e3){await new Promise(r=>setTimeout(r,2500));if(signal.aborted){drop();throw new DOMException('Cancelled','AbortError');}
    const r=await fetch(t.endpoint+'/result/'+encodeURIComponent(id)+'?out='+out,{signal,cache:'no-store'});const type=r.headers.get('Content-Type')||'';
    if(r.ok&&!type.includes('json')){step('التنزيل');const blob=await r.blob();logAllocation('المسار السريع خلص · '+secs(Date.now()-began)+' · '+sizeMB(blob.size));return new Blob([blob],{type:MEDIA_MIME[out]||type});}
-   const state=await r.json().catch(()=>({}));if(state.state==='queued'&&Date.now()-began>30e3){drop();logAllocation('المسار السريع: ما فيه كرت فاضي بعد 30 ثانية');throw Error('fast queue');}if(state.state==='error'){if(state.error==='TOO_LONG')throw Error('TOO_LONG');throw Error('fast '+(state.error||'FAILED'));}}
+   const state=await r.json().catch(()=>({}));if(state.state==='queued'&&Date.now()-began>(patient?20*60e3:30e3)){drop();logAllocation('المسار السريع: ما فيه كرت فاضي بعد 30 ثانية');throw Error('fast queue');}if(state.state==='error'){if(state.error==='TOO_LONG')throw Error('TOO_LONG');throw Error('fast '+(state.error||'FAILED'));}}
   throw Error('fast timeout');
  }
  // Music removal on this device first (WebGPU). Returns true when it delivered the result; on
@@ -231,7 +232,7 @@ export function mountColabTool(content,{onResult,downloadMode=false,taskSpec=nul
  // shared from another app). Nothing can read it again then, so the run stops with a clear ask
  // instead of trying the next engine with a file it cannot read either.
  const unreadable=e=>e?.name==='NotReadableError'||/could not be read|NotReadable/i.test(String(e?.message||e));
- const unreadableError=()=>{report('unreadable',{tool:toolKey,message:'الجوال قفل الوصول للملف',log:(file?.name||'')+' · '+(file?sizeMB(file.size):'')});return Error('الجوال قفل الوصول للملف. اختره مرة ثانية واضغط ابدأ.');};
+ const unreadableError=()=>{report('unreadable',{tool:toolKey,message:'الجوال قفل الوصول للملف',log:(file?.name?.split('.').pop()?.toLowerCase().slice(0,8)||'')+' · '+(file?sizeMB(file.size):'')});return Error('الجوال قفل الوصول للملف. اختره مرة ثانية واضغط ابدأ.');};
  async function readable(f){try{await f.slice(0,1).arrayBuffer();}catch(e){if(unreadable(e))throw unreadableError();}}
  async function deviceFirst(plan,signal,media=0){
   deviceWhy='';deviceGpu='';
@@ -274,6 +275,57 @@ export function mountColabTool(content,{onResult,downloadMode=false,taskSpec=nul
    if(why!=='NO_AUDIO'&&!why.startsWith('TOO_LONG'))report('device',{tool:toolKey,message:why==='DEVICE_SLOW'?'الجهاز أبطأ من المقطع؛ تحوّل للسريع':'فشل الفصل في الجهاز؛ تحوّل للسريع',log:why+'\n'+deviceGpu+'\n'+[...allocationLog.children].slice(-8).map(li=>li.textContent).join('\n')});
    message('جاري التجهيز…');return{done:false,audio};
   }
+ }
+
+ // ---- Several clips at once: all on Modal in parallel, then saved together in one ZIP. ----
+ // Each clip is prepared on this device (the audio taken out of a video), sent to the server,
+ // and put back on its video when it returns; the names end with «بدون موسيقى».
+ async function runBatch(signal){
+  const list=[...selectedFiles];
+  if(list.length>BATCH_MAX)throw Error('اختر حتى '+BATCH_MAX+' مقاطع في المرة الوحدة');
+  if(!grant)throw Error('اتصل بحساب Google أولًا، وبعدها ابدأ');
+  if(list.reduce((n,f)=>n+f.size,0)>BATCH_BYTES)throw Error('حجم المقاطع كلها أكثر من 2 GB؛ قسّمها على دفعتين');
+  const model=chosenModel(),mode=q('#colabMode').value,fmt=q('#colabOutputFormat').value;
+  logAllocation('دفعة '+list.length+' مقاطع · '+(model==='precise'?'الدقيق':'السريع'));
+  const box=q('#colabResult');previewCleanup?.();previewCleanup=null;box.replaceChildren();
+  const ol=document.createElement('ol');ol.className='batch-list';box.append(ol);
+  const rows=list.map(f=>{const li=document.createElement('li'),b=document.createElement('b'),st=document.createElement('small');b.textContent=f.name;st.textContent='بالانتظار';li.append(b,st);ol.append(li);return{f,li,st};});
+  const mark=(r,text,cls)=>{r.st.textContent=text;r.li.className=cls||'';};
+  let done=0,failed=0;const results=[];const began=Date.now();
+  const progress=()=>message('إزالة الموسيقى من '+list.length+' مقاطع · خلص '+done+(failed?' · ما زبط '+failed:'')+' · '+clockText((Date.now()-began)/1000));
+  // The device's media engine does one job at a time: extraction and video assembly take turns.
+  let lock=Promise.resolve();const local=fn=>{const run=lock.then(fn,fn);lock=run.catch(()=>{});return run;};
+  const plans=list.map(f=>{const ext=f.name.split('.').pop().toLowerCase();if(!MEDIA_INPUTS.includes(ext)||!f.size||f.size>512*1048576)return null;const audioOut=FAST_OUTS.includes(fmt)?fmt:'m4a';
+   if(isVideoName(f.name)&&!f.type.startsWith('audio/'))return mode==='video'?{extract:true,out:'m4a',mux:['mp4','mkv','mov'].includes(fmt)?fmt:'mp4'}:{extract:true,out:audioOut,mux:null};
+   return{extract:f.size>FAST_MAX,out:audioOut,mux:null};});
+  progress();const ticker=setInterval(progress,1000);
+  try{
+   let next=0;
+   const worker=async()=>{while(next<rows.length){const i=next++,r=rows[i],plan=plans[i];if(signal.aborted)throw new DOMException('Cancelled','AbortError');
+    if(!plan){mark(r,'صيغة أو حجم غير مناسب','bad');failed++;continue;}
+    try{
+     const media=await mediaSeconds(r.f);if(media>MODAL_MAX_SECONDS){mark(r,'أطول من 25 دقيقة؛ افصله لحاله','bad');failed++;continue;}
+     let payload=r.f;if(plan.extract){mark(r,'نجهز الصوت في جهازك…','busy');payload=await local(()=>extractAudio(r.f,()=>{}))||(r.f.size<=FAST_MAX?r.f:null);if(!payload)throw Error('ما قدرنا نطلع الصوت من الفيديو');}
+     mark(r,'تنفصل الموسيقى…','busy');
+     let blob=await fastSeparate(payload,plan.out,signal,model,{patient:true,quiet:true});
+     if(!blob)throw Error('fast off');
+     let outExt=plan.out,kind='audio';
+     if(plan.mux){mark(r,'نركّبه على الفيديو…','busy');try{blob=await local(()=>muxAudio(r.f,blob,plan.mux,()=>{}));outExt=plan.mux;kind='video';}catch{}}
+     results[i]={name:processedName(r.f.name,outExt,'separate',kind==='video'?{mode:'video',outputFormat:outExt}:{mode:'audio',outputFormat:outExt}),blob};
+     done++;mark(r,'✓ جاهز','ok');
+    }catch(e){if(signal.aborted)throw e;if(unreadable(e)){mark(r,'الجوال قفل الوصول للملف؛ اختره مرة ثانية','bad');}else mark(r,String(e?.message)==='TOO_LONG'?'أطول من 25 دقيقة؛ افصله لحاله':'ما زبط','bad');failed++;logAllocation('دفعة: '+String(e?.message||e).slice(0,100));}
+   }};
+   await Promise.all([worker(),worker(),worker(),worker()]);
+  }finally{clearInterval(ticker);}
+  const ready=results.filter(Boolean);
+  report('route',{tool:toolKey,message:'دفعة Modal'+(model==='precise'?' · الدقيق':''),log:'files '+list.length+' · ok '+ready.length+' · took '+Math.round((Date.now()-began)/1000)+'s'});
+  if(!ready.length)throw Error('ما قدرنا نفصل ولا مقطع من الدفعة؛ جرّبها مرة ثانية أو افصل كل مقطع لحاله');
+  message('نجمع النتائج في ملف واحد…');
+  const zip=await zipBlobs(ready),name='مدار - '+ready.length+' مقاطع بدون موسيقى.zip';
+  const result=onResult(zip,name,'zip');if(disposed)return;
+  if(inlineURL)URL.revokeObjectURL(inlineURL);inlineURL=result?.url||URL.createObjectURL(zip);
+  const a=document.createElement('a');a.className='button full';a.href=inlineURL;a.download=name;a.textContent='⬇ حفظ الكل في ملف واحد ('+sizeMB(zip.size)+')';box.prepend(a);
+  message('اكتمل '+ready.length+' من '+list.length+' في '+clockText((Date.now()-began)/1000)+' دقيقة'+(failed?'. اللي ما زبطت تقدر تفصلها لحالها':'')+'.');
  }
  async function fastDeliver(blob,plan){
   let outExt=plan.out,outKind='audio';
@@ -399,12 +451,12 @@ export function mountColabTool(content,{onResult,downloadMode=false,taskSpec=nul
   for(let fresh=0;;fresh++){try{await runJob({runtime:job.runtime,kernel:job.kernel,...config},signal);await monitor(signal);return;}catch(e){if(!downloadMode||fresh>0||signal.aborted||e.code!=='PLATFORM_VERIFICATION')throw e;for(const id of ['#colabPlatformHelp','#colabDiagnostic','#colabRetry'])q(id)?.remove();logAllocation('المنصة رفضت عنوان جهاز Colab هذا؛ نطلب جهازًا جديدًا بعنوان مختلف');message('المنصة رفضت جهاز Colab هذا؛ نجرب جهازًا ثانيًا تلقائيًا…');await forgetSession(signal);await acquireSession(engine,signal);job.config=config;remember(job);}}
  }
  q('#colabRun').onclick=()=>{let quick=false;try{const r=clipRange(q('#colabRange').value,q('#colabStart').value,q('#colabDuration').value);quick=!!fastPlan(file,r.start,r.duration);}catch{}task(async signal=>{
-  if(!q('#colabConsent').checked)throw Error('فعّل الموافقة على رفع الملف واستخدام رصيد Colab أولًا');message('جاري التجهيز…');if(toolKey==='separate'&&file)await readable(file);if(taskSpec){if(taskSpec.noFile||!selectedFiles.length){await startExtraTask(signal);return;}if(selectedFiles.length>5||selectedFiles.reduce((n,f)=>n+f.size,0)>512*1048576)throw Error('اختر حتى 5 ملفات بإجمالي 512 MB');if(completedFiles.size===selectedFiles.length){completedFiles.clear();batchBytes=0;}const picked=[...selectedFiles];if(picked.some(f=>!taskSpec.exts.includes(f.name.split('.').pop().toLowerCase())))throw Error('توجد صيغة غير مناسبة في المجموعة');if(/Burn$/.test(q('#cloud-operation')?.value||'')&&picked.some(f=>f.type.startsWith('audio/')||!['mp4','mkv','mov','webm','avi','mpeg'].includes(f.name.split('.').pop().toLowerCase())))throw Error('اختر فيديوهات فقط عند الكتابة على الفيديو');for(let i=0;i<picked.length;i++){if(completedFiles.has(i))continue;if(signal.aborted)throw new DOMException('Cancelled','AbortError');if(batchBytes>256*1048576)throw Error('احفظ النتائج وابدأ دفعة جديدة لتخفيف ذاكرة المتصفح');file=picked[i];captionEditor?.sync();captionEditor?.load(file);queueStatus.textContent='الملف '+(i+1)+' من '+picked.length+' · '+file.name;await startExtraTask(signal);completedFiles.add(i);}queueStatus.textContent='اكتملت '+completedFiles.size+' من '+picked.length+' ملفات.';return;}if(downloadMode){const url=downloadURL(q('#colabLink').value),info=await check(signal);let engine=q('#colabGPU').value;if(engine==='CPU'&&!info.cpu)engine=(info.specs[0]?.accelerator)||'T4';if(!job&&(!eligibleGPU(engine,info)))throw Error('المورد المختار غير مؤهل للحساب حاليًا');startRail(['تجهيز الجلسة','تجهيز الأداة','المعالجة','التنزيل']);await acquireSession(engine,signal);job.config={task:'download',url};remember(job);await runJob({runtime:job.runtime,kernel:job.kernel,...job.config},signal);await monitor(signal);return;}if(!file||!file.size||file.size>512*1048576)throw Error('اختر صوتًا أو فيديو غير فارغ حتى 512 MB');const ext=file.name.split('.').pop().toLowerCase();if(!MEDIA_INPUTS.includes(ext))throw Error('صيغة الملف غير مدعومة');const {start,duration}=clipRange(q('#colabRange').value,q('#colabStart').value,q('#colabDuration').value);
+  if(!q('#colabConsent').checked)throw Error('فعّل الموافقة على رفع الملف واستخدام رصيد Colab أولًا');message('جاري التجهيز…');if(toolKey==='separate'&&!downloadMode&&!taskSpec&&selectedFiles.length>1){await runBatch(signal);return;}if(toolKey==='separate'&&file)await readable(file);if(taskSpec){if(taskSpec.noFile||!selectedFiles.length){await startExtraTask(signal);return;}if(selectedFiles.length>5||selectedFiles.reduce((n,f)=>n+f.size,0)>512*1048576)throw Error('اختر حتى 5 ملفات بإجمالي 512 MB');if(completedFiles.size===selectedFiles.length){completedFiles.clear();batchBytes=0;}const picked=[...selectedFiles];if(picked.some(f=>!taskSpec.exts.includes(f.name.split('.').pop().toLowerCase())))throw Error('توجد صيغة غير مناسبة في المجموعة');if(/Burn$/.test(q('#cloud-operation')?.value||'')&&picked.some(f=>f.type.startsWith('audio/')||!['mp4','mkv','mov','webm','avi','mpeg'].includes(f.name.split('.').pop().toLowerCase())))throw Error('اختر فيديوهات فقط عند الكتابة على الفيديو');for(let i=0;i<picked.length;i++){if(completedFiles.has(i))continue;if(signal.aborted)throw new DOMException('Cancelled','AbortError');if(batchBytes>256*1048576)throw Error('احفظ النتائج وابدأ دفعة جديدة لتخفيف ذاكرة المتصفح');file=picked[i];captionEditor?.sync();captionEditor?.load(file);queueStatus.textContent='الملف '+(i+1)+' من '+picked.length+' · '+file.name;await startExtraTask(signal);completedFiles.add(i);}queueStatus.textContent='اكتملت '+completedFiles.size+' من '+picked.length+' ملفات.';return;}if(downloadMode){const url=downloadURL(q('#colabLink').value),info=await check(signal);let engine=q('#colabGPU').value;if(engine==='CPU'&&!info.cpu)engine=(info.specs[0]?.accelerator)||'T4';if(!job&&(!eligibleGPU(engine,info)))throw Error('المورد المختار غير مؤهل للحساب حاليًا');startRail(['تجهيز الجلسة','تجهيز الأداة','المعالجة','التنزيل']);await acquireSession(engine,signal);job.config={task:'download',url};remember(job);await runJob({runtime:job.runtime,kernel:job.kernel,...job.config},signal);await monitor(signal);return;}if(!file||!file.size||file.size>512*1048576)throw Error('اختر صوتًا أو فيديو غير فارغ حتى 512 MB');const ext=file.name.split('.').pop().toLowerCase();if(!MEDIA_INPUTS.includes(ext))throw Error('صيغة الملف غير مدعومة');const {start,duration}=clipRange(q('#colabRange').value,q('#colabStart').value,q('#colabDuration').value);
   // Quick engine first (behind the Colab connection); whatever it cannot finish goes on to Colab below.
   let preAudio;{let plan=fastPlan(file,start,duration);if(plan){plan.model=chosenModel();logAllocation('نموذج الفصل: '+(plan.model==='precise'?'الدقيق · RoFormer':'السريع · MDX'));
-   // Clips longer than 15 minutes go straight to Colab; the quick engine keeps the short ones.
+   // Clips longer than 25 minutes go straight to Colab; the quick engine keeps the short ones.
    const media=await mediaSeconds(file);
-   if(media>MODAL_MAX_SECONDS){deviceWhy='المدة '+Math.round(media)+' ث (أطول من 15 دقيقة): Colab مباشرة';logAllocation('المقطع أطول من 15 دقيقة · Colab مباشرة');plan=null;}
+   if(media>MODAL_MAX_SECONDS){deviceWhy='المدة '+Math.round(media)+' ث (أطول من 25 دقيقة): Colab مباشرة';logAllocation('المقطع أطول من 25 دقيقة · Colab مباشرة');plan=null;}
    else if(plan.model==='precise')deviceWhy='النموذج الدقيق: على السيرفر مباشرة';
    else{const d=await deviceFirst(plan,signal,media);if(d.done)return;if(d.audio)preAudio=d.audio;if(d.colab){logAllocation('جهازك يفصل حتى 10 دقائق؛ المقطع أطول · Colab مباشرة');plan=null;}}}if(plan){startRail([...(plan.extract&&!preAudio?['تجهيز الصوت في جهازك']:[]),'الرفع','المعالجة','التنزيل',...(plan.mux?['تركيب الفيديو في جهازك']:[])],plan.model==='precise'?'separate-precise':'separate-fast');try{let payload=file;if(plan.extract){if(preAudio){payload=preAudio;}else{message('نطلع الصوت من الفيديو في جهازك…');payload=preAudio=await extractAudio(file,p=>message('نطلع الصوت من الفيديو · '+p+'٪'));}}
    if(payload){let blob=await fastSeparate(payload,plan.out,signal,plan.model);if(blob){await fastDeliver(blob,plan);route('انفصل في Modal'+(plan.model==='precise'?' · الدقيق':''));return;}}}
