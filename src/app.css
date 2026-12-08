@@ -255,3 +255,6 @@ footer #limitsBtn{white-space:nowrap;flex:none}
 .batch-list li.busy small{opacity:1}
 .batch-list li.ok small{color:#1a7f37;font-weight:600}
 .batch-list li.bad small{color:#c62828}
+.batch-again{margin:.8rem 0;padding:.8rem;border:1px dashed var(--line,#ccc);border-radius:12px;display:grid;gap:.5rem}
+.batch-again p{margin:0}
+.batch-again ul{margin:0;padding-inline-start:1.2rem;font-size:.9rem;opacity:.85}

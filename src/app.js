@@ -4,6 +4,9 @@ import {mountRecentStrip} from './recent-strip.js';
 import {mountNextSteps} from './next-steps.js';
 import {watchErrors,report} from './error-report.js';
 watchErrors();
+import {bbWatch,bbRecover} from './blackbox.js';
+import {pendingJob} from './batch-store.js';
+bbWatch();bbRecover(report);
 import {listFiles,saveFile,removeFile,clearFiles,when} from './my-files.js';
 import {pickerAccept,requireAccepted,mountFilePicker,pickedCard,revealAction} from './file-picker.js';
 import {mountToolPersonal} from './tool-personal.js';
@@ -104,3 +107,6 @@ window.addEventListener('hashchange',openMusicShortcut);document.addEventListene
 if('caches' in window)caches.delete('madar-public-models-v1').catch(()=>{});
 // Back from the full-page Google sign-in (iPhone): reopen the tool the visitor was in.
 {const back=new URLSearchParams(location.search).get('resume');if(back){history.replaceState(null,'','/');let id=null;try{id=sessionStorage.getItem('madar-open-tool');}catch{}if(id&&tools.some(t=>t.id===id))openTool(id);}}
+// A batch of music removals left unfinished (the page was closed or killed): open it again so it
+// collects what the server finished meanwhile.
+pendingJob().then(p=>{if(p&&active!=='separate'&&!chatAgent?.busy?.())openTool('separate');}).catch(()=>{});
