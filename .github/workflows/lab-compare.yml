@@ -1,0 +1,71 @@
+name: Model comparison (lab)
+# One-off listening test of vocal models on a private sample. The sample never sits in the
+# repository in readable form: this run makes a one-time key pair and publishes only the public
+# half, the sample arrives encrypted to it, and the results leave encrypted to the requester's key.
+on:
+  workflow_dispatch:
+    inputs:
+      pubkey:
+        description: Requester public key (base64 PEM) for the encrypted results
+        required: true
+permissions:
+  contents: write
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+      - run: python -m pip install -q modal==1.6.4
+      - name: Token
+        run: |
+          ALL="$RAW_ID $RAW_SECRET"
+          ID=$(printf '%s' "$ALL" | grep -oE 'ak-[A-Za-z0-9]+' | head -1 || true)
+          SECRET=$(printf '%s' "$ALL" | grep -oE 'as-[A-Za-z0-9]+' | head -1 || true)
+          echo "::add-mask::$ID"; echo "::add-mask::$SECRET"
+          echo "MODAL_TOKEN_ID=$ID" >> $GITHUB_ENV; echo "MODAL_TOKEN_SECRET=$SECRET" >> $GITHUB_ENV
+        env:
+          RAW_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          RAW_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      - name: Publish a one-time public key and wait for the sample
+        run: |
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out /tmp/run.key 2>/dev/null
+          openssl pkey -in /tmp/run.key -pubout -out run.pub
+          git config user.name madar-lab; git config user.email lab@madarfiles.com
+          B=lab-key-${{ github.run_id }}
+          git checkout -q --orphan $B; git rm -rq --cached . ; git add run.pub; git commit -qm "lab key"; git push -q origin $B
+          for i in $(seq 1 120); do
+            sleep 10
+            if git fetch -q origin lab-in-${{ github.run_id }} 2>/dev/null; then git checkout -q FETCH_HEAD -- in.enc key.enc && break; fi
+          done
+          [ -f in.enc ] || { echo "no sample arrived"; exit 1; }
+          openssl pkeyutl -decrypt -inkey /tmp/run.key -pkeyopt rsa_padding_mode:oaep -in key.enc -out /tmp/k
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass file:/tmp/k -in in.enc -out /tmp/in.flac
+          rm -f in.enc key.enc /tmp/k; ls -l /tmp/in.flac
+      - name: Compare on Modal
+        run: |
+          git checkout -q ${{ github.sha }} -- scripts/lab_compare.py
+          modal run scripts/lab_compare.py --src /tmp/in.flac --out /tmp/res
+      - name: Encrypt results to the requester
+        run: |
+          echo "${{ inputs.pubkey }}" | base64 -d > req.pub
+          tar -C /tmp -cf /tmp/res.tar res
+          openssl rand -hex 32 > /tmp/k
+          openssl enc -aes-256-cbc -pbkdf2 -pass file:/tmp/k -in /tmp/res.tar -out res.enc
+          openssl pkeyutl -encrypt -pubin -inkey req.pub -pkeyopt rsa_padding_mode:oaep -in /tmp/k -out res.key.enc
+          rm -rf /tmp/k /tmp/res /tmp/res.tar /tmp/in.flac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lab-results
+          path: |
+            res.enc
+            res.key.enc
+          retention-days: 1
+      - name: Remove the key branches
+        if: always()
+        run: |
+          git push -q origin --delete lab-key-${{ github.run_id }} || true
+          git push -q origin --delete lab-in-${{ github.run_id }} || true
