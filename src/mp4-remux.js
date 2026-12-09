@@ -14,7 +14,8 @@ const type4 = (v, at) => String.fromCharCode(v.getUint8(at), v.getUint8(at + 1),
 
 // Where bytes come from: the file read once into memory (fast everywhere: some phones re-read a
 // picked file from its start for every partial read, which made partial reads take minutes),
-// or slices of the file (used only for the finished video on iPhone/iPad, to keep memory low).
+// or slices of the file (lazy; not used by the site: on iPhone a picked file can disappear after
+// a while, and a video made of its slices then plays black and silent).
 const inMemory = buf => ({size: buf.byteLength, slice: (a, b) => ({arrayBuffer: async () => buf.slice(a, b)}), buf});
 
 // Top-level boxes of a file (read 16 bytes at each box start).

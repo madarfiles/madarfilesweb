@@ -33,3 +33,9 @@ test('the sound is read in a few big reads, not thousands of small ones (phones 
  await extractAAC(new Counted([fx('tiny.mp4')], 'tiny.mp4'));
  assert.ok(reads <= 8, 'reads: ' + reads);
 });
+
+test('the finished video never depends on the picked file staying readable (iPhone removes it)', () => {
+ const src = readFileSync(new URL('../src/colab-tool.js', import.meta.url), 'utf8');
+ assert.doesNotMatch(src, /replaceAudio\([^)]*lazy/);
+ assert.match(src, /whole video \('\+\(it\.lightWhy/, 'the report says why a video went up whole');
+});
