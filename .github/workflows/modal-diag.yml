@@ -69,6 +69,18 @@ jobs:
           curl -sS -X POST "$E/file/$CID/done" -H "$O"; echo
           ls -l out.mp4; ffprobe -v error -show_entries stream=codec_type,codec_name,duration -of compact out.mp4
           curl -sS "$E/file/$CID" -H "$O" -o /dev/null -w 'after done: %{http_code}\n'
+      - name: Sound only (what phones send for MP4/MOV now)
+        run: |
+          ffmpeg -v error -f lavfi -i "sine=f=220:d=60" -c:a aac -b:a 128k -f adts test.aac
+          E=https://madarfiles-app--madar-fast.modal.run; O='Origin: https://madarfiles.com'; SIZE=$(stat -c%s test.aac)
+          T=$(curl -sS -X POST https://madarfiles.netlify.app/api/fast/ticket -H 'Origin: https://madarfiles.netlify.app' -H 'Content-Type: application/json' -d '{"tool":"separate"}')
+          TK=$(echo "$T" | python -c 'import sys,json;print(json.load(sys.stdin).get("ticket",""))')
+          U=$(curl -sS -X POST $E/upload/start -H "$O" -H "X-Madar-Ticket: $TK" -H "X-Madar-Size: $SIZE" | python -c 'import sys,json;print(json.load(sys.stdin)["upload"])')
+          curl -sS -X PUT "$E/upload/$U/0" -H "$O" --data-binary @test.aac; echo
+          S=$(date +%s); CID=$(curl -sS -X POST "$E/upload/$U/finish" -H "$O" -H 'X-Madar-Ext: aac' -H 'X-Madar-Out: m4a' | python -c 'import sys,json;print(json.load(sys.stdin)["id"])')
+          for i in $(seq 1 100); do sleep 3; R=$(curl -sS "$E/result/$CID" -H "$O"); case "$R" in *done*) echo "sound done in $((`date +%s`-S))s: $R"; break;; *error*) echo "$R"; exit 1;; esac; done
+          N=$(echo "$R" | python -c 'import sys,json;print(json.load(sys.stdin)["size"])'); curl -sS -H "$O" -H "Range: bytes=0-$((N-1))" "$E/file/$CID" -o clean.m4a; curl -sS -X POST "$E/file/$CID/done" -H "$O"; echo
+          ffprobe -v error -show_entries stream=codec_name,duration -of compact clean.m4a; head -c 40 clean.m4a | od -c | head -3
       - name: Logs after test
         if: always()
         run: timeout 30 modal app logs madar-fast 2>&1 | tail -200 || true
