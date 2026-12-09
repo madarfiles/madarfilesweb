@@ -47,6 +47,28 @@ jobs:
               case "$CODE" in 500*) cat out.bin; break;; esac
             done
           done
+      - name: Whole video in pieces (server rebuilds the video)
+        run: |
+          ffmpeg -v error -f lavfi -i "testsrc=size=1280x720:rate=30" -f lavfi -i "sine=f=220:d=60" -f lavfi -i "anoisesrc=d=60:a=0.05" -filter_complex "[1:a][2:a]amix=inputs=2[a]" -map 0:v -map "[a]" -t 60 -c:v libx264 -preset ultrafast -b:v 6M -c:a aac -b:a 128k test.mp4
+          SIZE=$(stat -c%s test.mp4); echo "video $SIZE bytes"
+          split -b 16777216 -d -a 3 test.mp4 piece.
+          E=https://madarfiles-app--madar-fast.modal.run; O='Origin: https://madarfiles.com'
+          T=$(curl -sS -X POST https://madarfiles.netlify.app/api/fast/ticket -H 'Origin: https://madarfiles.netlify.app' -H 'Content-Type: application/json' -d '{"tool":"separate"}')
+          TK=$(echo "$T" | python -c 'import sys,json;print(json.load(sys.stdin).get("ticket",""))')
+          UP=$(curl -sS -X POST $E/upload/start -H "$O" -H "X-Madar-Ticket: $TK" -H "X-Madar-Size: $SIZE"); echo "start: $UP"
+          U=$(echo "$UP" | python -c 'import sys,json;print(json.load(sys.stdin)["upload"])')
+          S=$(date +%s); i=0
+          for f in piece.*; do curl -sS -X PUT "$E/upload/$U/$i" -H "$O" --data-binary @$f; echo; i=$((i+1)); done
+          echo "upload took $((`date +%s`-S))s"
+          F=$(curl -sS -X POST "$E/upload/$U/finish" -H "$O" -H 'X-Madar-Ext: mp4' -H 'X-Madar-Out: m4a' -H 'X-Madar-Video: mp4'); echo "finish: $F"
+          CID=$(echo "$F" | python -c 'import sys,json;print(json.load(sys.stdin)["id"])')
+          for i in $(seq 1 200); do sleep 3; R=$(curl -sS "$E/result/$CID" -H "$O"); case "$R" in *done*) echo "done in $((`date +%s`-S))s: $R"; break;; *error*) echo "$R"; exit 1;; esac; done
+          OUTSIZE=$(echo "$R" | python -c 'import sys,json;print(json.load(sys.stdin)["size"])')
+          rm -f out.mp4; at=0
+          while [ $at -lt $OUTSIZE ]; do end=$((at+16777215)); curl -sS -H "$O" -H "Range: bytes=$at-$end" "$E/file/$CID" -D h.txt >> out.mp4; grep -i content-range h.txt | tr -d '\r'; at=$(stat -c%s out.mp4); done
+          curl -sS -X POST "$E/file/$CID/done" -H "$O"; echo
+          ls -l out.mp4; ffprobe -v error -show_entries stream=codec_type,codec_name,duration -of compact out.mp4
+          curl -sS "$E/file/$CID" -H "$O" -o /dev/null -w 'after done: %{http_code}\n'
       - name: Logs after test
         if: always()
         run: timeout 30 modal app logs madar-fast 2>&1 | tail -200 || true

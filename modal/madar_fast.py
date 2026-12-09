@@ -2,8 +2,12 @@
 
 The site (Netlify) hands out one-use tickets with per-visitor and per-day limits; this app
 redeems each ticket with the site before doing any GPU work, so nobody can spend the
-account's credit by calling it directly. Files live only in the container's temp folder
-and are deleted right after the job; nothing is stored.
+account's credit by calling it directly.
+
+Whole videos are sent in pieces (16 MB each, so a slow phone connection never runs into the
+150-second request limit), joined on the server, and the clean voice is put back on the video
+here, so the phone does no heavy work. Pieces and results wait in a temporary volume: the pieces
+are deleted as soon as they are joined, results after the phone downloads them or 12 hours at most.
 Deployed by .github/workflows/modal.yml with the account token kept in GitHub Secrets.
 """
 import os
@@ -28,6 +32,10 @@ MDXC_PARAMS = {'segment_size': 256, 'override_model_segment_size': False, 'batch
 STRONG_EXTRA = {'use_autocast': True}
 MODELS = '/models'
 MAX_BYTES = 150 * 1024 * 1024
+FILE_MAX_BYTES = 1024 * 1024 * 1024  # a whole video sent in pieces
+CHUNK_BYTES = 16 * 1024 * 1024
+VIDEO_OUTS = {'mp4': 'video/mp4', 'mov': 'video/quicktime', 'mkv': 'video/x-matroska'}
+TEMP = '/temp'
 MAX_SECONDS = 25 * 60  # longer clips go to Colab (the site sends them there directly)
 IN_EXTS = {'mkv', 'mka', 'mp4', 'm4a', 'mov', 'webm', 'mp3', 'aac', 'wav', 'flac', 'ogg', 'opus', 'm4b', 'aiff', 'aif', 'wma', 'amr', 'ac3', 'eac3', 'mp2', 'alac'}
 OUT = {
@@ -43,6 +51,8 @@ OUT = {
 app = modal.App('madar-fast')
 # Which calls have actually started on a GPU (a call waiting for a free card is 'queued').
 started = modal.Dict.from_name('madar-fast-started', create_if_missing=True)
+# Pieces of uploads and finished files waiting to be downloaded (v2: many writers at once).
+temp = modal.Volume.from_name('madar-fast-temp', create_if_missing=True, version=2)
 
 
 def _fetch_model():
@@ -89,36 +99,110 @@ def _mean_db(path):
     return float(found.group(1)) if found else None
 
 
-def _separate(separator, out_dir, data, ext, out, max_seconds):
-    if ext not in IN_EXTS or out not in OUT:
-        raise ValueError('BAD_FORMAT')
+def _mark_started():
     try:
         started.put(modal.current_function_call_id(), True)
     except Exception:
         pass
+
+
+def _separate(separator, out_dir, data, ext, out, max_seconds):
+    if ext not in IN_EXTS or out not in OUT:
+        raise ValueError('BAD_FORMAT')
+    _mark_started()
     work = Path(tempfile.mkdtemp(prefix='madar-'))
     try:
         source = work / ('in.' + ext)
         source.write_bytes(data)
-        seconds = _seconds(source)
-        if seconds > max_seconds:
-            raise ValueError('TOO_LONG')
-        raw = work / 'in.wav'
-        _ffmpeg('-i', source, '-map', '0:a:0', '-vn', '-ac', '2', '-ar', '44100', '-c:a', 'pcm_s16le', raw)
-        for old in out_dir.iterdir():
-            old.unlink(missing_ok=True)
-        names = separator.separate(str(raw), custom_output_names={'Vocals': 'voice'})
-        if not names:
-            raise RuntimeError('NO_OUTPUT')
-        voice = Path(names[0])
-        if not voice.is_absolute():
-            voice = out_dir / voice
-        args, _ = OUT[out]
-        result = work / 'result.bin'
-        _ffmpeg('-i', voice, '-map_metadata', '-1', *args, result)
-        in_db, out_db = _mean_db(raw), _mean_db(voice)
-        voice.unlink(missing_ok=True)
-        return {'data': result.read_bytes(), 'in_db': in_db, 'out_db': out_db}
+        return _separate_path(separator, out_dir, source, work, out, max_seconds)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _separate_path(separator, out_dir, source, work, out, max_seconds, video=None):
+    """Separates `source`; returns the clean audio, or with `video` the clean audio put back on
+    the original picture (written to the temp volume, since a video is too big to return)."""
+    seconds = _seconds(source)
+    if seconds > max_seconds:
+        raise ValueError('TOO_LONG')
+    raw = work / 'in.wav'
+    _ffmpeg('-i', source, '-map', '0:a:0', '-vn', '-ac', '2', '-ar', '44100', '-c:a', 'pcm_s16le', raw)
+    for old in out_dir.iterdir():
+        old.unlink(missing_ok=True)
+    names = separator.separate(str(raw), custom_output_names={'Vocals': 'voice'})
+    if not names:
+        raise RuntimeError('NO_OUTPUT')
+    voice = Path(names[0])
+    if not voice.is_absolute():
+        voice = out_dir / voice
+    args, _ = OUT[out]
+    result = work / 'result.bin'
+    in_db, out_db = _mean_db(raw), _mean_db(voice)
+    meta = {'in_db': in_db, 'out_db': out_db}
+    if video and _has_video(source):
+        built = work / ('result.' + video)
+        hevc = _video_codec(source) in ('hevc', 'h265')
+        try:
+            # The picture is copied as it is (no re-encoding); only the sound is new. HEVC gets the
+            # tag Apple players need.
+            _ffmpeg('-i', source, '-i', voice, '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', *(['-tag:v', 'hvc1'] if hevc and video in ('mp4', 'mov') else []),
+                    '-c:a', 'aac', '-b:a', '192k', '-shortest', '-map_metadata', '0', *(['-movflags', '+faststart'] if video in ('mp4', 'mov') else []), built)
+        except RuntimeError as error:
+            print('video rebuild failed, sending the clean audio:', error)
+            built = None
+        if built:
+            final = Path(TEMP) / 'out' / (modal.current_function_call_id() + '.' + video)
+            final.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(built, final)
+            voice.unlink(missing_ok=True)
+            temp.commit()
+            return {**meta, 'file': final.name, 'size': final.stat().st_size, 'kind': 'video', 'ext': video}
+    _ffmpeg('-i', voice, '-map_metadata', '-1', *args, result)
+    voice.unlink(missing_ok=True)
+    if video is not None:  # a file job asked for audio (or the input had no picture)
+        final = Path(TEMP) / 'out' / (modal.current_function_call_id() + '.' + out)
+        final.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(result, final)
+        temp.commit()
+        return {**meta, 'file': final.name, 'size': final.stat().st_size, 'kind': 'audio', 'ext': out}
+    return {**meta, 'data': result.read_bytes()}
+
+
+def _has_video(path):
+    return bool(_video_codec(path))
+
+
+def _video_codec(path):
+    run = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,disposition', '-of', 'json', str(path)], capture_output=True, text=True, timeout=60)
+    try:
+        import json
+        for stream in json.loads(run.stdout).get('streams', []):
+            if not stream.get('disposition', {}).get('attached_pic'):
+                return stream.get('codec_name', '')
+    except Exception:
+        pass
+    return ''
+
+
+def _separate_upload(separator, out_dir, upload, ext, out, video, max_seconds):
+    """A whole file sent in pieces: join the pieces, then separate (and rebuild the video)."""
+    if ext not in IN_EXTS or out not in OUT or (video and video not in VIDEO_OUTS):
+        raise ValueError('BAD_FORMAT')
+    _mark_started()
+    temp.reload()
+    parts = sorted((Path(TEMP) / 'up' / upload).glob('*.part'))
+    if not parts:
+        raise ValueError('NO_UPLOAD')
+    work = Path(tempfile.mkdtemp(prefix='madar-'))
+    try:
+        source = work / ('in.' + ext)
+        with open(source, 'wb') as joined:
+            for part in parts:
+                with open(part, 'rb') as piece:
+                    shutil.copyfileobj(piece, joined, 4 * 1024 * 1024)
+        shutil.rmtree(Path(TEMP) / 'up' / upload, ignore_errors=True)
+        temp.commit()
+        return _separate_path(separator, out_dir, source, work, out, max_seconds, video=video or '')
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -126,7 +210,7 @@ def _separate(separator, out_dir, data, ext, out, max_seconds):
 # Cards in order of value for this work (L4, then the cheaper T4, then A10G); an idle card is let
 # go after 15 s, since Modal bills the time a card waits for the next job too. Up to four cards
 # at once, so a batch of clips from one visitor runs side by side.
-@app.cls(image=gpu_image, gpu=['L4', 'T4', 'A10G'], timeout=1800, scaledown_window=15, max_containers=4)
+@app.cls(image=gpu_image, gpu=['L4', 'T4', 'A10G'], timeout=1800, scaledown_window=15, max_containers=4, volumes={TEMP: temp})
 class MusicRemover:
     @modal.enter()
     def load(self):
@@ -145,8 +229,12 @@ class MusicRemover:
     def run(self, data: bytes, ext: str, out: str) -> bytes:
         return _separate(self.separator, self.out_dir, data, ext, out, MAX_SECONDS)
 
+    @modal.method()
+    def run_upload(self, upload: str, ext: str, out: str, video: str):
+        return _separate_upload(self.separator, self.out_dir, upload, ext, out, video, MAX_SECONDS)
 
-@app.cls(image=gpu_image, gpu=['L4', 'T4', 'A10G'], timeout=1800, scaledown_window=15, max_containers=4)
+
+@app.cls(image=gpu_image, gpu=['L4', 'T4', 'A10G'], timeout=1800, scaledown_window=15, max_containers=4, volumes={TEMP: temp})
 class PreciseRemover:
     @modal.enter()
     def load(self):
@@ -162,8 +250,32 @@ class PreciseRemover:
     def run(self, data: bytes, ext: str, out: str) -> bytes:
         return _separate(self.separator, self.out_dir, data, ext, out, STRONG_MAX_SECONDS)
 
+    @modal.method()
+    def run_upload(self, upload: str, ext: str, out: str, video: str):
+        return _separate_upload(self.separator, self.out_dir, upload, ext, out, video, STRONG_MAX_SECONDS)
 
-@app.function(image=web_image, timeout=300, max_containers=1)
+
+# Leftovers (pieces of an upload the phone never finished, results nobody downloaded) are
+# removed after 12 hours.
+@app.function(image=web_image, volumes={TEMP: temp}, schedule=modal.Period(hours=3), timeout=600)
+def tidy():
+    import time
+    temp.reload()
+    limit = time.time() - 12 * 3600
+    for folder in ('up', 'out'):
+        root = Path(TEMP) / folder
+        if not root.exists():
+            continue
+        for item in root.iterdir():
+            try:
+                if item.stat().st_mtime < limit:
+                    shutil.rmtree(item, ignore_errors=True) if item.is_dir() else item.unlink(missing_ok=True)
+            except FileNotFoundError:
+                pass
+    temp.commit()
+
+
+@app.function(image=web_image, timeout=300, max_containers=1, volumes={TEMP: temp})
 @modal.concurrent(max_inputs=40)
 @modal.asgi_app(label='madar-fast')
 def web():
@@ -171,9 +283,10 @@ def web():
     from fastapi import FastAPI, Request
     from fastapi.middleware.cors import CORSMiddleware
     from fastapi.responses import JSONResponse, Response
+    import uuid
 
     api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    api.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=['GET', 'POST'], allow_headers=['Content-Type', 'X-Madar-Ticket', 'X-Madar-Ext', 'X-Madar-Out', 'X-Madar-Model'], expose_headers=['X-Madar-In-Db', 'X-Madar-Out-Db'], max_age=600)
+    api.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=['GET', 'POST', 'PUT'], allow_headers=['Content-Type', 'Range', 'X-Madar-Ticket', 'X-Madar-Ext', 'X-Madar-Out', 'X-Madar-Model', 'X-Madar-Video', 'X-Madar-Size'], expose_headers=['X-Madar-In-Db', 'X-Madar-Out-Db', 'Content-Range', 'Content-Length'], max_age=600)
     not_ready = tuple(e for e in (TimeoutError, getattr(modal.exception, 'TimeoutError', None)) if e)
 
     def refuse(code, status):
@@ -209,6 +322,115 @@ def web():
         call = await worker.run.spawn.aio(body, ext, out)
         return {'id': call.object_id}
 
+    async def ticket_ok(ticket):
+        try:
+            async with httpx.AsyncClient(timeout=15) as client:
+                check = await client.post(SITE + '/api/fast/redeem', json={'ticket': ticket})
+            return check.status_code == 200 and check.json().get('ok') is True
+        except Exception:
+            return False
+
+    async def refresh():
+        # Another request may be writing a piece right now (reload refuses while files are open).
+        for _ in range(5):
+            try:
+                await temp.reload.aio()
+                return
+            except Exception:
+                import asyncio
+                await asyncio.sleep(0.3)
+
+    def upload_dir(upload):
+        return Path(TEMP) / 'up' / upload
+
+    # A whole file in pieces: start (spends the ticket), pieces, then finish (starts the GPU work).
+    @api.post('/upload/start')
+    async def upload_start(request: Request):
+        ticket = request.headers.get('x-madar-ticket', '')
+        size = int(request.headers.get('x-madar-size') or 0)
+        if not re.fullmatch(r'[a-f0-9]{48}', ticket) or not 0 < size <= FILE_MAX_BYTES:
+            return refuse('BAD_REQUEST' if size <= FILE_MAX_BYTES else 'TOO_LARGE', 400 if size <= FILE_MAX_BYTES else 413)
+        if not await ticket_ok(ticket):
+            return refuse('TICKET', 403)
+        upload = uuid.uuid4().hex
+        folder = upload_dir(upload)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / 'size').write_text(str(size))
+        await temp.commit.aio()
+        return {'upload': upload, 'chunk': CHUNK_BYTES}
+
+    @api.put('/upload/{upload}/{index}')
+    async def upload_piece(upload: str, index: int, request: Request):
+        folder = upload_dir(upload)
+        if not re.fullmatch(r'[a-f0-9]{32}', upload) or not 0 <= index < 200:
+            return refuse('BAD_REQUEST', 400)
+        if not folder.exists():
+            await refresh()
+            if not folder.exists():
+                return refuse('NO_UPLOAD', 404)
+        body = await request.body()
+        if not body or len(body) > CHUNK_BYTES:
+            return refuse('BAD_PIECE', 400)
+        (folder / f'{index:05d}.part').write_bytes(body)
+        await temp.commit.aio()
+        return {'ok': True, 'index': index, 'bytes': len(body)}
+
+    @api.post('/upload/{upload}/finish')
+    async def upload_finish(upload: str, request: Request):
+        ext = request.headers.get('x-madar-ext', '').lower()
+        out = request.headers.get('x-madar-out', 'm4a').lower()
+        model = request.headers.get('x-madar-model', 'fast').lower()
+        video = request.headers.get('x-madar-video', '').lower()
+        folder = upload_dir(upload)
+        if not re.fullmatch(r'[a-f0-9]{32}', upload) or ext not in IN_EXTS or out not in OUT or model not in ('fast', 'precise') or (video and video not in VIDEO_OUTS):
+            return refuse('BAD_REQUEST', 400)
+        if not folder.exists():
+            await refresh()
+        try:
+            expected = int((folder / 'size').read_text())
+        except Exception:
+            return refuse('NO_UPLOAD', 404)
+        got = sum(p.stat().st_size for p in folder.glob('*.part'))
+        if got != expected:
+            return JSONResponse({'error': 'INCOMPLETE', 'got': got, 'expected': expected}, status_code=409)
+        worker = PreciseRemover() if model == 'precise' else MusicRemover()
+        call = await worker.run_upload.spawn.aio(upload, ext, out, video)
+        return {'id': call.object_id}
+
+    # A finished file, read in ranges (the phone downloads it in pieces too).
+    @api.get('/file/{call_id}')
+    async def file(call_id: str, request: Request):
+        if not re.fullmatch(r'fc-[A-Za-z0-9]{10,40}', call_id):
+            return refuse('BAD_REQUEST', 400)
+        found = next((p for p in (Path(TEMP) / 'out').glob(call_id + '.*')), None) if (Path(TEMP) / 'out').exists() else None
+        if not found:
+            await refresh()
+            found = next((p for p in (Path(TEMP) / 'out').glob(call_id + '.*')), None) if (Path(TEMP) / 'out').exists() else None
+        if not found:
+            return refuse('GONE', 404)
+        size = found.stat().st_size
+        start, end = 0, size - 1
+        wanted = re.fullmatch(r'bytes=(\d+)-(\d*)', request.headers.get('range', ''))
+        if wanted:
+            start = int(wanted.group(1))
+            end = min(int(wanted.group(2)) if wanted.group(2) else size - 1, size - 1, start + CHUNK_BYTES - 1)
+        if start >= size:
+            return refuse('RANGE', 416)
+        with open(found, 'rb') as handle:
+            handle.seek(start)
+            body = handle.read(end - start + 1)
+        kind = VIDEO_OUTS.get(found.suffix[1:]) or OUT.get(found.suffix[1:], (None, 'application/octet-stream'))[1]
+        return Response(body, status_code=206, media_type=kind, headers={'Content-Range': f'bytes {start}-{end}/{size}', 'Cache-Control': 'no-store'})
+
+    @api.post('/file/{call_id}/done')
+    async def file_done(call_id: str):
+        # The phone has the whole file: remove it from the server now.
+        if re.fullmatch(r'fc-[A-Za-z0-9]{10,40}', call_id) and (Path(TEMP) / 'out').exists():
+            for found in (Path(TEMP) / 'out').glob(call_id + '.*'):
+                found.unlink(missing_ok=True)
+            await temp.commit.aio()
+        return {'ok': True}
+
     @api.get('/result/{call_id}')
     async def result(call_id: str, out: str = 'm4a'):
         if not re.fullmatch(r'fc-[A-Za-z0-9]{10,40}', call_id) or out not in OUT:
@@ -223,9 +445,11 @@ def web():
             return {'state': 'running' if on_gpu else 'queued'}
         except Exception as error:
             text = str(error)
-            code = next((c for c in ('TOO_LONG', 'BAD_FORMAT') if c in text), 'FAILED')
+            code = next((c for c in ('TOO_LONG', 'BAD_FORMAT', 'NO_UPLOAD') if c in text), 'FAILED')
             return JSONResponse({'state': 'error', 'error': code}, status_code=500)
         headers = {'Cache-Control': 'no-store'}
+        if isinstance(data, dict) and data.get('file'):
+            return {'state': 'done', 'file': True, 'size': data.get('size'), 'kind': data.get('kind'), 'ext': data.get('ext'), 'in_db': data.get('in_db'), 'out_db': data.get('out_db')}
         if isinstance(data, dict):
             for key, name in (('in_db', 'X-Madar-In-Db'), ('out_db', 'X-Madar-Out-Db')):
                 if isinstance(data.get(key), (int, float)):
