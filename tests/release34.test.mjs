@@ -20,9 +20,9 @@ test('music removal: several clips at once on Modal, saved in one file, 25-minut
  assert.match(src, /MODAL_MAX_SECONDS=25\*60,BATCH_MAX=10/);
  assert.match(src, /selectedFiles\.length>1\)\{await runBatch\(signal\);return;\}/);
  assert.match(src, /async function runBatch\(signal,resumed=null,picked=null\)/);
- assert.match(src, /await Promise\.all\(\[sender\(\),sender\(\),sender\(\),sender\(\)\]\)/);
+ assert.match(src, /await Promise\.all\(\[sender\(\),sender\(\)\]\)/);
  assert.match(src, /processedName\(it\.name,outExt,'separate'/);
- assert.match(src, /zipBlobs\(results\)/);
+ assert.match(src, /zipBlobs\(list\.map/);
  assert.match(src, /patient\?20\*60e3:30e3/);
  assert.doesNotMatch(src, /log:\(file\?\.name\|\|''\)/, 'reports carry no file names');
  const py = readFileSync(new URL('../modal/madar_fast.py', import.meta.url), 'utf8');
@@ -57,8 +57,8 @@ test('batch: the same clips picked again are matched by name and size, not posit
  const m = matchFiles(items, [{name: 'b.mp4', size: 20}, {name: 'a.mp4', size: 30}, {name: 'a.mp4', size: 99}]);
  assert.deepEqual([...m.keys()].sort(), [1, 2]);
  const src = readFileSync(new URL('../src/colab-tool.js', import.meta.url), 'utf8');
- assert.match(src, /it\.call=\{endpoint:t\.endpoint,id\};it\.state='sent'/, 'server job numbers are kept before waiting');
- assert.match(src, /await saveResult\(i,blob\)/, 'each clean audio is kept as it arrives');
+ assert.match(src, /it\.call=\{endpoint:it\.up\.endpoint,id\};it\.state='sent'/, 'server job numbers are kept before waiting');
+ assert.match(src, /state:it\.up,onProgress/, 'a cut-off upload resumes from the last piece');
  assert.match(src, /dropOnAbort:\(\)=>batchCancel/, 'leaving the tool does not cancel the server work');
  assert.match(src, /انرفعت كلها، تقدر تطلع من التطبيق/);
  const lf = readFileSync(new URL('../src/local-ffmpeg.js', import.meta.url), 'utf8');
