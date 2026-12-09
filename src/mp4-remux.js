@@ -12,6 +12,11 @@ const CONTAINERS = new Set(['moov', 'trak', 'mdia', 'minf', 'stbl', 'edts', 'din
 const fail = why => { throw Object.assign(Error('REMUX: ' + why), {remux: true}); };
 const type4 = (v, at) => String.fromCharCode(v.getUint8(at), v.getUint8(at + 1), v.getUint8(at + 2), v.getUint8(at + 3));
 
+// Where bytes come from: the file read once into memory (fast everywhere: some phones re-read a
+// picked file from its start for every partial read, which made partial reads take minutes),
+// or slices of the file (used only for the finished video on iPhone/iPad, to keep memory low).
+const inMemory = buf => ({size: buf.byteLength, slice: (a, b) => ({arrayBuffer: async () => buf.slice(a, b)}), buf});
+
 // Top-level boxes of a file (read 16 bytes at each box start).
 async function topBoxes(file) {
  const out = [];
@@ -111,44 +116,27 @@ async function readMoov(file) {
 
 // The sound of a video as an .aac file (ADTS).
 export async function extractAAC(file, onProgress = () => {}) {
- const {buf, tree} = await readMoov(file);
+ onProgress(0);
+ const mem = inMemory(await file.arrayBuffer());
+ onProgress(0.5);
+ const {buf, tree} = await readMoov(mem);
  const traks = tree.filter(b => b.type === 'trak'), audio = traks.find(t => handler(buf, t) === 'soun');
  if (!audio) fail('no sound');
  const {aot, freq, ch} = aacConfig(buf, audio), {samples} = sampleTable(buf, audio);
- // Where each frame goes in the output (in play order), then one sequential pass over the file:
- // phones may read a picked file only from the start (every jump re-reads what came before), so
- // the file is streamed once and the sound frames are taken as they pass.
- const at = new Float64Array(samples.length);
+ // Every frame copied out of the file in memory, with its 7-byte ADTS header, in play order.
+ const src = new Uint8Array(mem.buf);
  let total = 0;
- for (let i = 0; i < samples.length; i++) { at[i] = total; total += samples[i][1] + 7; }
+ for (const [, size] of samples) total += size + 7;
  const out = new Uint8Array(total);
+ let w = 0;
  for (let i = 0; i < samples.length; i++) {
-  const w = at[i], len = samples[i][1] + 7;
+  const [off, size] = samples[i], len = size + 7;
+  if (off + size > src.length) fail('file ended early');
   out[w] = 0xff; out[w + 1] = 0xf1; out[w + 2] = ((aot - 1) << 6) | (freq << 2) | (ch >> 2);
   out[w + 3] = ((ch & 3) << 6) | (len >> 11); out[w + 4] = (len >> 3) & 0xff; out[w + 5] = ((len & 7) << 5) | 0x1f; out[w + 6] = 0xfc;
+  out.set(src.subarray(off, off + size), w + 7); w += len;
+  if (!(i & 4095)) onProgress(0.5 + 0.5 * i / samples.length);
  }
- const order = Array.from(samples.keys()).sort((x, y) => samples[x][0] - samples[y][0]);
- const first = samples[order[0]][0];
- let last = 0; for (const [o, n] of samples) if (o + n > last) last = o + n; // no spread: Safari limits arguments
- const reader = file.slice(first, last).stream().getReader();
- let pos = first, k = 0;
- try {
-  while (k < order.length) {
-   const {value, done} = await reader.read();
-   if (done) break;
-   const end = pos + value.length;
-   // copy every frame (or the part of it) that lies in this block
-   for (let q = k; q < order.length; q++) {
-    const i = order[q], [off, size] = samples[i];
-    if (off >= end) break;
-    const from = Math.max(off, pos), to = Math.min(off + size, end);
-    if (to > from) out.set(value.subarray(from - pos, to - pos), at[i] + 7 + (from - off));
-   }
-   while (k < order.length && samples[order[k]][0] + samples[order[k]][1] <= end) k++;
-   pos = end; onProgress((pos - first) / (last - first));
-  }
- } finally { reader.cancel().catch(() => {}); }
- if (k < order.length) fail('file ended early');
  return new File([out], 'sound.aac', {type: 'audio/aac'});
 }
 
@@ -167,8 +155,9 @@ function shiftOffsets(copy, list, map) {
 }
 
 // The original video with its sound replaced by `clean` (an .m4a from the server).
-export async function replaceAudio(video, clean) {
- const orig = await readMoov(video);
+export async function replaceAudio(video, clean, {lazy = false} = {}) {
+ const src = lazy ? video : inMemory(await video.arrayBuffer());
+ const orig = await readMoov(src);
  const traks = orig.tree.filter(b => b.type === 'trak');
  const audioTraks = traks.filter(t => handler(orig.buf, t) === 'soun');
  if (!audioTraks.length) fail('no sound to replace');
@@ -195,7 +184,7 @@ export async function replaceAudio(video, clean) {
  }
  // Layout: ftyp, moov, one mdat = [every original mdat payload][clean sound payload]
  const ftypBox = orig.boxes.find(b => b.type === 'ftyp');
- const ftyp = ftypBox ? new Uint8Array(await video.slice(ftypBox.start, ftypBox.start + ftypBox.size).arrayBuffer()) : new Uint8Array(0);
+ const ftyp = ftypBox ? new Uint8Array(await src.slice(ftypBox.start, ftypBox.start + ftypBox.size).arrayBuffer()) : new Uint8Array(0);
  const pieces = mdats.map(m => ({from: m.start + m.head, to: m.start + m.size}));
  const kept = [], skipAudio = new Set(audioTraks);
  for (const b of orig.tree) {
@@ -220,7 +209,7 @@ export async function replaceAudio(video, clean) {
  }
  const total = at + (cleanPayload.size - cleanPayload.head) - (ftyp.length + moovSize);
  const head = new DataView(new ArrayBuffer(16)); head.setUint32(0, 1); head.setUint32(4, 0x6d646174); head.setBigUint64(8, BigInt(total));
- const parts = [ftyp, moov, head.buffer, ...pieces.map(p => video.slice(p.from, p.to)), new Uint8Array(cleanBuf, cleanPayload.start + cleanPayload.head, cleanPayload.size - cleanPayload.head)];
+ const parts = [ftyp, moov, head.buffer, ...pieces.map(p => lazy ? video.slice(p.from, p.to) : new Uint8Array(src.buf, p.from, p.to - p.from)), new Uint8Array(cleanBuf, cleanPayload.start + cleanPayload.head, cleanPayload.size - cleanPayload.head)];
  const ext = (video.name || '').split('.').pop().toLowerCase();
  return new Blob(parts, {type: ext === 'mov' ? 'video/quicktime' : 'video/mp4'});
 }

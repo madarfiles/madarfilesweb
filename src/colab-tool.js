@@ -305,6 +305,8 @@ export function mountColabTool(content,{onResult,downloadMode=false,taskSpec=nul
   const video=isVideoName(f.name)&&!f.type.startsWith('audio/');
   return{ext,out:audioOut,video:video&&mode==='video'?(['mp4','mkv','mov'].includes(fmt)?fmt:'mp4'):''};}
  // MP4/MOV videos: send only the sound and rebuild the video here (see mp4-remux.js).
+ // The phone reads each video into memory once (fast), so only one at a time.
+ let heavy=Promise.resolve();const oneAtATime=fn=>{const run=heavy.then(fn,fn);heavy=run.catch(()=>{});return run;};
  const lightOK=(name,plan)=>/\.(mp4|m4v|mov)$/i.test(name)&&(!plan.video||plan.video==='mp4'||plan.video==='mov');
  const remuxExt=name=>/\.mov$/i.test(name)?'mov':'mp4';
  function askNotify(){try{if(globalThis.Notification?.permission==='default')Notification.requestPermission().catch(()=>{});}catch{}}
@@ -348,7 +350,7 @@ export function mountColabTool(content,{onResult,downloadMode=false,taskSpec=nul
   const deliver=(i,blob,outExt,kind)=>{const it=items[i];const name=processedName(it.name,outExt,'separate',{mode:kind,outputFormat:outExt});
    const res=onResult(blob,name,kind);ready.set(i,{blob,name,url:res?.url});it.state='done';it.kind=kind;mark(i,kind==='audio'&&it.plan.video?'✓ جاهز (الصوت بس)':'');showSave(i);save();
    logAllocation('دفعة: مقطع '+(i+1)+' جاهز · '+kind+' · '+sizeMB(blob.size)+(it.removed?' · '+it.removed:''));};
-  const finishLight=async(i,r,f)=>{const it=items[i];try{const video=await replaceAudio(f,r.blob);it.remux='ok';deliver(i,video,remuxExt(f.name),'video');}catch(e){it.remux='failed: '+String(e?.message||e).slice(0,80);logAllocation('دفعة: تركيب الفيديو في الجهاز ما زبط · '+it.remux);deliver(i,r.blob,'m4a','audio');}};
+  const finishLight=async(i,r,f)=>{const it=items[i];try{mark(i,'نركّب الصوت على الفيديو…');const video=await oneAtATime(()=>replaceAudio(f,r.blob,{lazy:isIOS()}));it.remux='ok';deliver(i,video,remuxExt(f.name),'video');}catch(e){it.remux='failed: '+String(e?.message||e).slice(0,80);logAllocation('دفعة: تركيب الفيديو في الجهاز ما زبط · '+it.remux);deliver(i,r.blob,'m4a','audio');}};
   const receive=i=>{const it=items[i];receiving.push((async()=>{
    try{const t0=Date.now();const r=await receiveFile(it.call.endpoint,it.call.id,signal,{patient:true,dropOnAbort:()=>batchCancel,
      onStage:s=>mark(i,s==='queued'?'ينتظر دوره على السيرفر…':s==='running'?'تنفصل على السيرفر…':'ننزّله…'),onProgress:p=>mark(i,'ننزّله… '+pct(p))});
@@ -370,7 +372,7 @@ export function mountColabTool(content,{onResult,downloadMode=false,taskSpec=nul
      // A video sends only its sound (read straight from the file, a few seconds); the whole
      // video goes up only when its sound cannot be read that way.
      let send=f,opts={ext:it.plan.ext,out:it.plan.out,video:it.plan.video,model:job.model};
-     if(isVideoName(f.name)&&lightOK(f.name,it.plan)&&(it.light!==false)){try{mark(i,'نطلع الصوت…');const a0=performance.now();send=await extractAAC(f,p=>mark(i,'نطلع الصوت… '+pct(p)));it.light=true;opts={ext:'aac',out:it.plan.video?'m4a':it.plan.out,video:'',model:job.model};logAllocation('دفعة: مقطع '+(i+1)+' صوته '+sizeMB(send.size)+' في '+secs(performance.now()-a0));}catch(e){if(unreadable(e))throw e;it.light=false;logAllocation('دفعة: مقطع '+(i+1)+' ما قدرنا نطلع صوته هنا ('+String(e?.message||e).slice(0,60)+')، نرفع الفيديو كامل');}}
+     if(isVideoName(f.name)&&lightOK(f.name,it.plan)&&(it.light!==false)){try{mark(i,'نطلع الصوت…');const a0=performance.now();send=await oneAtATime(()=>extractAAC(f,p=>mark(i,'نطلع الصوت… '+pct(p))));it.light=true;opts={ext:'aac',out:it.plan.video?'m4a':it.plan.out,video:'',model:job.model};logAllocation('دفعة: مقطع '+(i+1)+' صوته '+sizeMB(send.size)+' في '+secs(performance.now()-a0));if(performance.now()-a0>15000)report('tool',{tool:toolKey,message:'دفعة: استخراج الصوت بطيء',log:'clip '+(i+1)+' · '+sizeMB(f.size)+' → '+sizeMB(send.size)+' in '+secs(performance.now()-a0)});}catch(e){if(unreadable(e))throw e;it.light=false;logAllocation('دفعة: مقطع '+(i+1)+' ما قدرنا نطلع صوته هنا ('+String(e?.message||e).slice(0,60)+')، نرفع الفيديو كامل');}}
      if(it.up.light!==undefined&&it.up.light!==!!it.light){it.up={endpoint:it.up.endpoint,ticket:it.up.ticket};}it.up.light=!!it.light;
      mark(i,'نرفعه… 0٪');const u0=performance.now();
      const id=await sendToServer(it.up.endpoint,it.up.ticket,send,opts,signal,{state:it.up,onProgress:p=>mark(i,'نرفعه… '+pct(p)),onState:()=>save()});
@@ -437,7 +439,7 @@ export function mountColabTool(content,{onResult,downloadMode=false,taskSpec=nul
   step('المعالجة');message('جاري إزالة الموسيقى على السيرفر…');const s0=performance.now();
   const r=await receiveFile(t.endpoint,id,signal,{onStage:st=>{if(st==='queued')message('ننتظر كرت فاضي على السيرفر…');else if(st==='running')message('جاري إزالة الموسيقى على السيرفر…');else{step('التنزيل');message('ننزّل النتيجة…');}},onProgress:p=>message('ننزّل النتيجة… '+Math.round(p*100)+'٪')});
   let blob=r.blob,kind=r.kind==='video'?'video':'audio',outExt=r.ext||plan.out,remux='';
-  if(light&&video){try{const m0=performance.now();blob=await replaceAudio(f,r.blob);kind='video';outExt=remuxExt(f.name);remux='remux ok '+secs(performance.now()-m0);}catch(e){remux='remux failed: '+String(e?.message||e).slice(0,80);kind='audio';outExt='m4a';message('ما قدرنا نركّب الفيديو؛ هذا الصوت النظيف جاهز للحفظ.');}}
+  if(light&&video){try{const m0=performance.now();blob=await replaceAudio(f,r.blob,{lazy:isIOS()});kind='video';outExt=remuxExt(f.name);remux='remux ok '+secs(performance.now()-m0);}catch(e){remux='remux failed: '+String(e?.message||e).slice(0,80);kind='audio';outExt='m4a';message('ما قدرنا نركّب الفيديو؛ هذا الصوت النظيف جاهز للحفظ.');}}
   logAllocation('المسار السريع خلص · '+kind+' · '+sizeMB(blob.size)+(r.removed?' · '+r.removed:''));
   await showServerResult(blob,outExt,kind);
   return [lightWhy,'sent '+(light?'sound ':'whole ')+sizeMB(send.size)+' in '+upTook,r.removed,'server '+secs(performance.now()-s0),remux,'out '+kind+' '+outExt+' '+sizeMB(blob.size)].filter(Boolean).join(' · ');
