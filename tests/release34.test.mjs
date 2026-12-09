@@ -20,7 +20,7 @@ test('music removal: several clips at once on Modal, saved in one file, 25-minut
  assert.match(src, /MODAL_MAX_SECONDS=25\*60,BATCH_MAX=10/);
  assert.match(src, /selectedFiles\.length>1\)\{await runBatch\(signal\);return;\}/);
  assert.match(src, /async function runBatch\(signal,resumed=null,picked=null\)/);
- assert.match(src, /await Promise\.all\(\[sender\(\),sender\(\)\]\)/);
+ assert.match(src, /await Promise\.all\(\[sender\(\),sender\(\),sender\(\),sender\(\)\]\)/);
  assert.match(src, /processedName\(it\.name,outExt,'separate'/);
  assert.match(src, /zipBlobs\(list\.map/);
  assert.match(src, /patient\?20\*60e3:30e3/);

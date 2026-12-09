@@ -115,23 +115,40 @@ export async function extractAAC(file, onProgress = () => {}) {
  const traks = tree.filter(b => b.type === 'trak'), audio = traks.find(t => handler(buf, t) === 'soun');
  if (!audio) fail('no sound');
  const {aot, freq, ch} = aacConfig(buf, audio), {samples} = sampleTable(buf, audio);
- const out = new Uint8Array(samples.reduce((n, [, size]) => n + size + 7, 0));
- let w = 0;
- // read the file in windows that cover several samples at once
- for (let i = 0; i < samples.length;) {
-  const from = samples[i][0];
-  let j = i, to = from;
-  while (j < samples.length && samples[j][0] >= from && samples[j][0] + samples[j][1] - from <= 4 * 1048576 && samples[j][0] - to < 262144) { to = Math.max(to, samples[j][0] + samples[j][1]); j++; }
-  if (j === i) { j = i + 1; to = from + samples[i][1]; }
-  const win = new Uint8Array(await file.slice(from, to).arrayBuffer());
-  for (let k = i; k < j; k++) {
-   const [at, size] = samples[k], len = size + 7;
-   out[w] = 0xff; out[w + 1] = 0xf1; out[w + 2] = ((aot - 1) << 6) | (freq << 2) | (ch >> 2);
-   out[w + 3] = ((ch & 3) << 6) | (len >> 11); out[w + 4] = (len >> 3) & 0xff; out[w + 5] = ((len & 7) << 5) | 0x1f; out[w + 6] = 0xfc;
-   out.set(win.subarray(at - from, at - from + size), w + 7); w += len;
-  }
-  i = j; onProgress(i / samples.length);
+ // Where each frame goes in the output (in play order), then one sequential pass over the file:
+ // phones may read a picked file only from the start (every jump re-reads what came before), so
+ // the file is streamed once and the sound frames are taken as they pass.
+ const at = new Float64Array(samples.length);
+ let total = 0;
+ for (let i = 0; i < samples.length; i++) { at[i] = total; total += samples[i][1] + 7; }
+ const out = new Uint8Array(total);
+ for (let i = 0; i < samples.length; i++) {
+  const w = at[i], len = samples[i][1] + 7;
+  out[w] = 0xff; out[w + 1] = 0xf1; out[w + 2] = ((aot - 1) << 6) | (freq << 2) | (ch >> 2);
+  out[w + 3] = ((ch & 3) << 6) | (len >> 11); out[w + 4] = (len >> 3) & 0xff; out[w + 5] = ((len & 7) << 5) | 0x1f; out[w + 6] = 0xfc;
  }
+ const order = Array.from(samples.keys()).sort((x, y) => samples[x][0] - samples[y][0]);
+ const first = samples[order[0]][0];
+ let last = 0; for (const [o, n] of samples) if (o + n > last) last = o + n; // no spread: Safari limits arguments
+ const reader = file.slice(first, last).stream().getReader();
+ let pos = first, k = 0;
+ try {
+  while (k < order.length) {
+   const {value, done} = await reader.read();
+   if (done) break;
+   const end = pos + value.length;
+   // copy every frame (or the part of it) that lies in this block
+   for (let q = k; q < order.length; q++) {
+    const i = order[q], [off, size] = samples[i];
+    if (off >= end) break;
+    const from = Math.max(off, pos), to = Math.min(off + size, end);
+    if (to > from) out.set(value.subarray(from - pos, to - pos), at[i] + 7 + (from - off));
+   }
+   while (k < order.length && samples[order[k]][0] + samples[order[k]][1] <= end) k++;
+   pos = end; onProgress((pos - first) / (last - first));
+  }
+ } finally { reader.cancel().catch(() => {}); }
+ if (k < order.length) fail('file ended early');
  return new File([out], 'sound.aac', {type: 'audio/aac'});
 }
 

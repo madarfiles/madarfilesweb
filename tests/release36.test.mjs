@@ -26,3 +26,10 @@ test('the clean sound is put back on the original video without copying the pict
 test('a file that is not MP4/MOV is refused so the caller sends the whole video', async () => {
  await assert.rejects(extractAAC(new File([new Uint8Array(1000)], 'x.mp4')), /REMUX/);
 });
+
+test('the sound is read in a few big reads, not thousands of small ones (phones read picked files slowly)', async () => {
+ let reads = 0;
+ class Counted extends File { slice(a, b) { reads++; return super.slice(a, b); } }
+ await extractAAC(new Counted([fx('tiny.mp4')], 'tiny.mp4'));
+ assert.ok(reads <= 8, 'reads: ' + reads);
+});

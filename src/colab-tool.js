@@ -370,7 +370,7 @@ export function mountColabTool(content,{onResult,downloadMode=false,taskSpec=nul
      // A video sends only its sound (read straight from the file, a few seconds); the whole
      // video goes up only when its sound cannot be read that way.
      let send=f,opts={ext:it.plan.ext,out:it.plan.out,video:it.plan.video,model:job.model};
-     if(isVideoName(f.name)&&lightOK(f.name,it.plan)&&(it.light!==false)){try{mark(i,'نطلع الصوت…');const a0=performance.now();send=await extractAAC(f);it.light=true;opts={ext:'aac',out:it.plan.video?'m4a':it.plan.out,video:'',model:job.model};logAllocation('دفعة: مقطع '+(i+1)+' صوته '+sizeMB(send.size)+' في '+secs(performance.now()-a0));}catch(e){if(unreadable(e))throw e;it.light=false;logAllocation('دفعة: مقطع '+(i+1)+' ما قدرنا نطلع صوته هنا ('+String(e?.message||e).slice(0,60)+')، نرفع الفيديو كامل');}}
+     if(isVideoName(f.name)&&lightOK(f.name,it.plan)&&(it.light!==false)){try{mark(i,'نطلع الصوت…');const a0=performance.now();send=await extractAAC(f,p=>mark(i,'نطلع الصوت… '+pct(p)));it.light=true;opts={ext:'aac',out:it.plan.video?'m4a':it.plan.out,video:'',model:job.model};logAllocation('دفعة: مقطع '+(i+1)+' صوته '+sizeMB(send.size)+' في '+secs(performance.now()-a0));}catch(e){if(unreadable(e))throw e;it.light=false;logAllocation('دفعة: مقطع '+(i+1)+' ما قدرنا نطلع صوته هنا ('+String(e?.message||e).slice(0,60)+')، نرفع الفيديو كامل');}}
      if(it.up.light!==undefined&&it.up.light!==!!it.light){it.up={endpoint:it.up.endpoint,ticket:it.up.ticket};}it.up.light=!!it.light;
      mark(i,'نرفعه… 0٪');const u0=performance.now();
      const id=await sendToServer(it.up.endpoint,it.up.ticket,send,opts,signal,{state:it.up,onProgress:p=>mark(i,'نرفعه… '+pct(p)),onState:()=>save()});
@@ -378,7 +378,7 @@ export function mountColabTool(content,{onResult,downloadMode=false,taskSpec=nul
      it.call={endpoint:it.up.endpoint,id};it.state='sent';mark(i);await save();receive(i);
     }catch(e){if(signal.aborted)throw e;const m=String(e?.message||'');fail(i,unreadable(e)?'الجوال قفل الوصول للملف؛ اختره مرة ثانية':m==='TICKET'?'السيرفر رفض الطلب':m==='TOO_LARGE'?'المقطع أكبر من 1 GB':'ما انرفع (الاتصال)',e);}
    }};
-   await Promise.all([sender(),sender()]);
+   await Promise.all([sender(),sender(),sender(),sender()]);
    bbStage('دفعة: الفصل على السيرفر');progress();
    await Promise.all(receiving);
    // After the page was closed: clips not sent yet, and clean sounds waiting for their video.
@@ -429,7 +429,7 @@ export function mountColabTool(content,{onResult,downloadMode=false,taskSpec=nul
   // MP4/MOV: only the sound goes up (read straight from the file in seconds) and the clean sound
   // is put back on the original video here, instantly. Otherwise the whole video goes up.
   let light=null,lightWhy='';
-  if(lightOK(f.name,{video})){try{step('الرفع');message('نطلع الصوت من الفيديو…');const a0=performance.now();light=await extractAAC(f);lightWhy='sound '+sizeMB(light.size)+' read in '+secs(performance.now()-a0);}catch(e){if(unreadable(e))throw e;lightWhy='sound not readable here ('+String(e?.message||e).slice(0,60)+')';light=null;}}
+  if(lightOK(f.name,{video})){try{step('الرفع');message('نطلع الصوت من الفيديو…');const a0=performance.now();light=await extractAAC(f,p=>message('نطلع الصوت من الفيديو… '+Math.round(p*100)+'٪'));lightWhy='sound '+sizeMB(light.size)+' read in '+secs(performance.now()-a0);}catch(e){if(unreadable(e))throw e;lightWhy='sound not readable here ('+String(e?.message||e).slice(0,60)+')';light=null;}}
   const send=light||f;
   step('الرفع');message('نرفع '+(light?'الصوت':'المقطع')+'… 0٪');const u0=performance.now();
   const id=await sendToServer(t.endpoint,t.ticket,send,light?{ext:'aac',out:video?'m4a':plan.out,video:'',model:plan.model}:{ext,out:plan.out,video,model:plan.model},signal,{onProgress:p=>message('نرفع '+(light?'الصوت':'المقطع')+'… '+Math.round(p*100)+'٪')});
