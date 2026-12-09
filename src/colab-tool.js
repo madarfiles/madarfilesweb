@@ -18,7 +18,7 @@ import {zipBlobs} from './zip-store.js';
 import {saveBlob} from './save-file.js';
 import {bbStart,bbStage,bbEnd,muxTooBig} from './blackbox.js';
 import {saveJob,loadJob,clearJob,matchFiles} from './batch-store.js';
-import {sendFile,receiveFile} from './server-file.js';
+import {sendFile as sendToServer,receiveFile} from './server-file.js';
 import {deviceSupport,markedSlow,markSlow,modelSaved,prepareSeparator,separateOnDevice,releaseSeparator,markRunning,clearRunning,takeCrash,DEVICE_MAX_SECONDS} from './device-separate.js';
 import {clipRange,downloadURL,memoryProfile} from './colab-core.js';
 // Length of an audio/video file from its own metadata (0 when the browser cannot tell).
@@ -360,7 +360,7 @@ export function mountColabTool(content,{onResult,downloadMode=false,taskSpec=nul
      const media=await mediaSeconds(f);if(media>MODAL_MAX_SECONDS){fail(i,'أطول من 25 دقيقة؛ افصله لحاله');continue;}
      if(!it.up?.upload){mark(i,'نجهز…');const t=await fastTicketFor(signal);if(!t){fail(i,'السيرفر مو متاح الحين');continue;}it.up={endpoint:t.endpoint,ticket:t.ticket};}
      mark(i,'نرفعه… 0٪');const u0=performance.now();
-     const id=await sendFile(it.up.endpoint,it.up.ticket,f,{ext:it.plan.ext,out:it.plan.out,video:it.plan.video,model:job.model},signal,{state:it.up,onProgress:p=>mark(i,'نرفعه… '+pct(p)),onState:()=>save()});
+     const id=await sendToServer(it.up.endpoint,it.up.ticket,f,{ext:it.plan.ext,out:it.plan.out,video:it.plan.video,model:job.model},signal,{state:it.up,onProgress:p=>mark(i,'نرفعه… '+pct(p)),onState:()=>save()});
      logAllocation('دفعة: مقطع '+(i+1)+' انرفع · '+sizeMB(f.size)+' · '+secs(performance.now()-u0));
      it.call={endpoint:it.up.endpoint,id};it.state='sent';mark(i);await save();receive(i);
     }catch(e){if(signal.aborted)throw e;const m=String(e?.message||'');fail(i,unreadable(e)?'الجوال قفل الوصول للملف؛ اختره مرة ثانية':m==='TICKET'?'السيرفر رفض الطلب':m==='TOO_LARGE'?'المقطع أكبر من 1 GB':'ما انرفع (الاتصال)',e);}
@@ -404,7 +404,7 @@ export function mountColabTool(content,{onResult,downloadMode=false,taskSpec=nul
   pick.onclick=()=>input.click();input.onchange=()=>done([...input.files]);skip.onclick=()=>done(null);signal.addEventListener('abort',()=>done(null),{once:true});
   wrap.append(p,ul,pick,skip,input);box.append(wrap);message('نحتاج المقاطع الأصلية مرة ثانية');
  });}
- async function resumeBatch(){const saved=await loadJob().catch(()=>null);if(!saved||saved.saved||disposed||busy)return;
+ async function resumeBatch(){const saved=await loadJob().catch(()=>null);if(!saved||saved.saved||disposed||busy)return;if(saved.items?.some(it=>it.plan&&!('ext' in it.plan))){await clearJob();return;}
   task(signal=>runBatch(signal,saved),{lazyGrant:true});}
  // A video goes to the server whole (in pieces) and comes back finished: no audio extraction and
  // no video assembly on the phone, which is what ran phones out of memory.
@@ -412,7 +412,7 @@ export function mountColabTool(content,{onResult,downloadMode=false,taskSpec=nul
   const t=await fastTicketFor(signal);if(!t)return null;
   const ext=f.name.split('.').pop().toLowerCase(),video=plan.mux?plan.mux.ext:'';
   step('الرفع');message('نرفع المقطع… 0٪');const u0=performance.now();
-  const id=await sendFile(t.endpoint,t.ticket,f,{ext,out:plan.out,video,model:plan.model},signal,{onProgress:p=>message('نرفع المقطع… '+Math.round(p*100)+'٪')});
+  const id=await sendToServer(t.endpoint,t.ticket,f,{ext,out:plan.out,video,model:plan.model},signal,{onProgress:p=>message('نرفع المقطع… '+Math.round(p*100)+'٪')});
   const upTook=secs(performance.now()-u0);logAllocation('المسار السريع: رفع المقطع كامل '+sizeMB(f.size)+' · '+upTook);
   step('المعالجة');message('جاري إزالة الموسيقى على السيرفر…');const s0=performance.now();
   const r=await receiveFile(t.endpoint,id,signal,{onStage:st=>{if(st==='queued')message('ننتظر كرت فاضي على السيرفر…');else if(st==='running')message('جاري إزالة الموسيقى على السيرفر…');else{step('التنزيل');message('ننزّل النتيجة…');}},onProgress:p=>message('ننزّل النتيجة… '+Math.round(p*100)+'٪')});

@@ -49,7 +49,7 @@ jobs:
           done
       - name: Whole video in pieces (server rebuilds the video)
         run: |
-          ffmpeg -v error -f lavfi -i "testsrc=size=1280x720:rate=30" -f lavfi -i "sine=f=220:d=60" -f lavfi -i "anoisesrc=d=60:a=0.05" -filter_complex "[1:a][2:a]amix=inputs=2[a]" -map 0:v -map "[a]" -t 60 -c:v libx264 -preset ultrafast -b:v 6M -c:a aac -b:a 128k test.mp4
+          ffmpeg -v error -f lavfi -i "testsrc=size=1280x720:rate=30" -f lavfi -i "sine=f=220:d=60" -f lavfi -i "anoisesrc=d=60:a=0.05" -filter_complex "[1:a][2:a]amix=inputs=2[a]" -map 0:v -map "[a]" -t 60 -c:v libx264 -preset ultrafast -b:v 7M -maxrate 7M -bufsize 2M -x264-params nal-hrd=cbr -c:a aac -b:a 128k test.mp4
           SIZE=$(stat -c%s test.mp4); echo "video $SIZE bytes"
           split -b 16777216 -d -a 3 test.mp4 piece.
           E=https://madarfiles-app--madar-fast.modal.run; O='Origin: https://madarfiles.com'

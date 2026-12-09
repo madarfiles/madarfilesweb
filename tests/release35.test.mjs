@@ -64,3 +64,10 @@ test('the phone no longer extracts or assembles video for the server; iPhone sav
  assert.match(py, /\['-tag:v', 'hvc1'\] if hevc/);
  assert.match(py, /schedule=modal\.Period\(hours=3\)/);
 });
+
+test('the batch calls the server upload, not the Drive upload of the same name', () => {
+ const src = readFileSync(new URL('../src/colab-tool.js', import.meta.url), 'utf8');
+ assert.match(src, /import \{sendFile as sendToServer,receiveFile\} from '\.\/server-file\.js';/);
+ assert.equal((src.match(/await sendToServer\(/g) || []).length, 2);
+ assert.doesNotMatch(src, /await sendFile\((it\.up|t)\.endpoint/);
+});
