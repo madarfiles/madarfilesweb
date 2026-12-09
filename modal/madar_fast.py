@@ -80,6 +80,15 @@ def _seconds(path):
         return 0.0
 
 
+def _mean_db(path):
+    # Average loudness, so the report shows how much sound the separation took away: about 0 dB
+    # removed means the model kept almost everything (little music in the clip, or music it took
+    # for voice).
+    run = subprocess.run(['ffmpeg', '-hide_banner', '-nostdin', '-i', str(path), '-af', 'volumedetect', '-f', 'null', '-'], capture_output=True, text=True, timeout=300)
+    found = re.search(r'mean_volume:\s*(-?[\d.]+) dB', run.stderr)
+    return float(found.group(1)) if found else None
+
+
 def _separate(separator, out_dir, data, ext, out, max_seconds):
     if ext not in IN_EXTS or out not in OUT:
         raise ValueError('BAD_FORMAT')
@@ -107,8 +116,9 @@ def _separate(separator, out_dir, data, ext, out, max_seconds):
         args, _ = OUT[out]
         result = work / 'result.bin'
         _ffmpeg('-i', voice, '-map_metadata', '-1', *args, result)
+        in_db, out_db = _mean_db(raw), _mean_db(voice)
         voice.unlink(missing_ok=True)
-        return result.read_bytes()
+        return {'data': result.read_bytes(), 'in_db': in_db, 'out_db': out_db}
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -163,7 +173,7 @@ def web():
     from fastapi.responses import JSONResponse, Response
 
     api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    api.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=['GET', 'POST'], allow_headers=['Content-Type', 'X-Madar-Ticket', 'X-Madar-Ext', 'X-Madar-Out', 'X-Madar-Model'], max_age=600)
+    api.add_middleware(CORSMiddleware, allow_origins=ORIGINS, allow_methods=['GET', 'POST'], allow_headers=['Content-Type', 'X-Madar-Ticket', 'X-Madar-Ext', 'X-Madar-Out', 'X-Madar-Model'], expose_headers=['X-Madar-In-Db', 'X-Madar-Out-Db'], max_age=600)
     not_ready = tuple(e for e in (TimeoutError, getattr(modal.exception, 'TimeoutError', None)) if e)
 
     def refuse(code, status):
@@ -215,7 +225,13 @@ def web():
             text = str(error)
             code = next((c for c in ('TOO_LONG', 'BAD_FORMAT') if c in text), 'FAILED')
             return JSONResponse({'state': 'error', 'error': code}, status_code=500)
-        return Response(data, media_type=OUT[out][1], headers={'Cache-Control': 'no-store'})
+        headers = {'Cache-Control': 'no-store'}
+        if isinstance(data, dict):
+            for key, name in (('in_db', 'X-Madar-In-Db'), ('out_db', 'X-Madar-Out-Db')):
+                if isinstance(data.get(key), (int, float)):
+                    headers[name] = f'{data[key]:.1f}'
+            data = data['data']
+        return Response(data, media_type=OUT[out][1], headers=headers)
 
     @api.post('/cancel/{call_id}')
     async def cancel(call_id: str):

@@ -42,8 +42,8 @@ jobs:
             CID=$(echo "$ID" | python -c 'import sys,json;print(json.load(sys.stdin).get("id",""))')
             for i in $(seq 1 120); do
               sleep 3
-              CODE=$(curl -sS -o out.bin -w '%{http_code} %{content_type}' "https://madarfiles-app--madar-fast.modal.run/result/$CID?out=m4a")
-              case "$CODE" in *json*) [ $((i%5)) -eq 0 ] && echo "$((`date +%s`-S))s $CODE $(head -c 200 out.bin)";; *) echo "run $n done in $((`date +%s`-S))s: $CODE $(stat -c%s out.bin) bytes"; break;; esac
+              CODE=$(curl -sS -D hdr.txt -o out.bin -w '%{http_code} %{content_type}' -H 'Origin: https://madarfiles.com' "https://madarfiles-app--madar-fast.modal.run/result/$CID?out=m4a")
+              case "$CODE" in *json*) [ $((i%5)) -eq 0 ] && echo "$((`date +%s`-S))s $CODE $(head -c 200 out.bin)";; *) echo "run $n done in $((`date +%s`-S))s: $CODE $(stat -c%s out.bin) bytes · $(grep -i 'x-madar\|expose' hdr.txt | tr -d '\r' | tr '\n' ' ')"; break;; esac
               case "$CODE" in 500*) cat out.bin; break;; esac
             done
           done
